@@ -24,7 +24,7 @@ else
 	PREFIX ?= /usr
 endif
 
-SRCS      = sslscan.c
+SRCS      = sslscan.c pqc.c
 BINDIR    = $(PREFIX)/bin
 MANDIR    = $(PREFIX)/share/man
 MAN1DIR   = $(MANDIR)/man1
@@ -104,7 +104,7 @@ ifeq (,$(findstring -j,$(MAKEFLAGS)))
         endif
 endif
 
-.PHONY: all sslscan clean realclean install uninstall static opensslpull
+.PHONY: all check sslscan clean realclean install uninstall static opensslpull
 
 all: sslscan
 	@echo
@@ -169,8 +169,14 @@ docker:
 test:	static
 	./docker_test.sh
 
+# Unit tests for the post-quantum policy, then a scan of local OpenSSL servers.
+check: sslscan
+	$(CC) -std=gnu11 ${WARNINGS} -g -fsanitize=address,undefined -o tests/test_pqc pqc.c tests/test_pqc.c
+	./tests/test_pqc
+	./tests/test_pqc_scan.sh
+
 clean:
-	rm -f sslscan
+	rm -f sslscan tests/test_pqc
 
 realclean: clean
 	if [ -d openssl ]; then ( rm -rf openssl ); fi;

@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# Scans local `openssl s_server` instances and checks the post-quantum verdicts.
+# Needs python3, and the openssl 3.5+ command line tool; set OPENSSL to choose which one.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+SSLSCAN=${SSLSCAN:-$PWD/sslscan}
+OPENSSL=${OPENSSL:-openssl}
+PORT=${PORT:-14480}
+DIR=$(mktemp -d "${TMPDIR:-/tmp}/pqctest.XXXXXX")
+SERVER=
+EXTRA=
+failures=0
+cleanup() { kill $SERVER $EXTRA 2>/dev/null; rm -rf "$DIR"; }
+trap cleanup EXIT
+
+# pki <name> <CA key args> <intermediate key args> <leaf key args>
+pki() {
+  local n=$DIR/$1
+  # Extensions as required by RFC 8603 and draft-jenkins-cnsa2-pkix-profile.
+  printf '%s\n' basicConstraints=critical,CA:TRUE keyUsage=critical,keyCertSign,cRLSign subjectKeyIdentifier=hash authorityKeyIdentifier=keyid > "$DIR/ca.ext"
+  printf '%s\n' subjectAltName=DNS:localhost "keyUsage=critical,${LEAF_USAGE:-digitalSignature}" extendedKeyUsage=serverAuth \
+    authorityKeyIdentifier=keyid crlDistributionPoints=URI:http://localhost/crl > "$DIR/leaf.ext"
+  {
+    $OPENSSL genpkey $2 -out "$n-root.key"
+    $OPENSSL req -x509 -new -key "$n-root.key" -sha384 -subj "/CN=$1 root" -addext keyUsage=critical,keyCertSign,cRLSign -days 30 -out "$n-root.crt"
+    $OPENSSL genpkey $3 -out "$n-int.key"
+    $OPENSSL req -new -key "$n-int.key" -subj "/CN=$1 <int> & co" |
+      $OPENSSL x509 -req -sha384 -CA "$n-root.crt" -CAkey "$n-root.key" -days 30 -extfile "$DIR/ca.ext" -out "$n-int.crt"
+    $OPENSSL genpkey $4 -out "$n.key"
+    $OPENSSL req -new -key "$n.key" -subj "/CN=localhost" |
+      $OPENSSL x509 -req -sha384 -CA "$n-int.crt" -CAkey "$n-int.key" -days 30 -extfile "$DIR/leaf.ext" -out "$n.crt"
+  } >/dev/null 2>"$DIR/err" || { cat "$DIR/err"; echo "could not create the $1 test certificates"; exit 1; }
+}
+
+# scan <name> <trusted root or none> <s_server args...>
+scan() {
+  NAME=$1; local root=$2; shift 2
+  PORT=$((PORT + 1))
+  $OPENSSL s_server -accept "$PORT" -quiet "$@" >/dev/null 2>"$DIR/server.log" &
+  SERVER=$!
+  for _ in $(seq 50); do $OPENSSL s_client -connect "localhost:$PORT" </dev/null 2>&1 | grep -q '^CONNECTED' && break; sleep 0.1; done
+  run "$root" "localhost:$PORT"
+  kill "$SERVER" 2>/dev/null; wait "$SERVER" 2>/dev/null; SERVER=
+}
+
+# run <trusted root or none> [sslscan options...] <target>
+run() {
+  local root=$1; shift
+  SSL_CERT_DIR=$DIR/none SSL_CERT_FILE=$root "$SSLSCAN" --pqc --no-colour --xml="$DIR/out.xml" "$@" > "$DIR/out.txt" 2>&1
+  if command -v xmllint >/dev/null && ! xmllint --noout "$DIR/out.xml"; then
+    echo "FAILED $NAME: XML is not well-formed"; failures=$((failures + 1))
+  fi
+}
+
+# scan_faulty <name> <fault> <s_server args...>: the same through tests/faulty_proxy.py
+scan_faulty() {
+  NAME=$1; local fault=$2; shift 2
+  PORT=$((PORT + 2))
+  $OPENSSL s_server -accept "$((PORT - 1))" -quiet "$@" >/dev/null 2>"$DIR/server.log" &
+  SERVER=$!
+  for _ in $(seq 50); do $OPENSSL s_client -connect "localhost:$((PORT - 1))" </dev/null 2>&1 | grep -q '^CONNECTED' && break; sleep 0.1; done
+  python3 tests/faulty_proxy.py "$PORT" "$((PORT - 1))" $fault > "$DIR/count" &
+  EXTRA=$!
+  sleep 0.5
+  run "$DIR/p384-root.crt" --sni-name=localhost --timeout=1 "127.0.0.1:$PORT"
+  kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+}
+
+expect() {
+  for want in "$@"; do
+    if ! grep -qF -- "$want" "$DIR/out.xml"; then
+      echo "FAILED $NAME: expected $want"; sed 's/^/    /' "$DIR/out.txt"; failures=$((failures + 1))
+    fi
+  done
+}
+
+refuse() {
+  for bad in "$@"; do
+    if grep -qF -- "$bad" "$DIR/out.xml"; then
+      echo "FAILED $NAME: did not expect $bad"; sed 's/^/    /' "$DIR/out.txt"; failures=$((failures + 1))
+    fi
+  done
+}
+
+P256="-algorithm EC -pkeyopt ec_paramgen_curve:P-256"
+P384="-algorithm EC -pkeyopt ec_paramgen_curve:P-384"
+RSA3072="-algorithm RSA -pkeyopt rsa_keygen_bits:3072"
+MLDSA87="-algorithm ML-DSA-87"
+pki p384 "$P384" "$P384" "$P384"
+pki p521 "$P384" "$P384" "-algorithm EC -pkeyopt ec_paramgen_curve:P-521"
+LEAF_USAGE=digitalSignature,keyAgreement pki usage "$P384" "$P384" "$P384"
+pki p256int "$P384" "$P256" "$P384"
+pki rsa "$RSA3072" "$RSA3072" "$RSA3072"
+pki mldsa "$MLDSA87" "$MLDSA87" "$MLDSA87"
+chain() { echo "-cert $DIR/$1.crt -key $DIR/$1.key -cert_chain $DIR/$1-int.crt"; }
+
+scan "hybrid, P-384 chain" "$DIR/p384-root.crt" $(chain p384)
+expect 'verdict="key-exchange-ready" browser-group="X25519MLKEM768"' 'id="ncsc-pq-tls13" met="yes"' \
+  'id="chrome-2027-03-15" met="yes"' 'id="cnsa-2.0" met="no"' \
+  'id="nist-key-establishment" met="yes"' 'id="nist-signatures" met="no"' \
+  'id="cnsa-1.0" met="no" missing="P-384 or DH-3072 key exchange preferred on TLSv1.3"' # OpenSSL's default groups put X25519 ahead of P-384.
+
+CNSA1="-groups X25519MLKEM768:P-384:X25519"
+scan "P-384 preferred" "$DIR/p384-root.crt" $(chain p384) $CNSA1
+expect 'verdict="key-exchange-ready" browser-group="X25519MLKEM768"' 'id="cnsa-1.0" met="yes"'
+
+scan "P-256 intermediate" "$DIR/p256int-root.crt" $(chain p256int)
+expect 'verdict="action-required"' 'id="p256-ca" severity="fail"' 'id="chrome-2027-03-15" met="no"' 'p256int &lt;int&gt; &amp; co'
+
+scan "P-256 intermediate, private CA" "$DIR/none" $(chain p256int)
+expect 'id="p256-ca" severity="warn"' 'id="chrome-2027-03-15" met="unknown"'
+
+scan "classical groups only" "$DIR/p384-root.crt" $(chain p384) -groups X25519:P-256:P-384
+expect 'verdict="not-ready" browser-group="x25519"' 'id="pq-key-exchange" severity="fail"'
+
+scan "TLSv1.2 only" "$DIR/p384-root.crt" $(chain p384) -tls1_2
+expect 'verdict="not-ready"' 'id="tls13" severity="fail"' 'id="chrome-2027-03-15" met="yes"' 'id="cnsa-1.0" met="yes"'
+
+scan "TLSv1.2 with DH-3072" "$DIR/rsa-root.crt" $(chain rsa) -tls1_2 -cipher DHE-RSA-AES256-GCM-SHA384
+expect 'id="cnsa-1.0" met="yes"'
+
+scan "TLSv1.2 with RSA key transport" "$DIR/rsa-root.crt" $(chain rsa) -tls1_2 -cipher AES256-GCM-SHA384
+expect 'id="cnsa-1.0" met="yes"'
+
+scan "TLSv1.2 with AES-128" "$DIR/rsa-root.crt" $(chain rsa) -tls1_2 -cipher ECDHE-RSA-AES128-GCM-SHA256
+expect 'id="cnsa-1.0" met="no" missing="AES-256-GCM preferred on TLSv1.2"'
+
+scan "TLSv1.3 with DH-3072" "$DIR/rsa-root.crt" $(chain rsa) -tls1_3 -groups ffdhe3072
+expect 'name="ffdhe3072" kind="classical"' 'id="cnsa-1.0" met="yes"'
+
+scan "prefers x25519 to P-384" "$DIR/p384-root.crt" $(chain p384) -tls1_3 -serverpref -groups X25519/P-384
+expect 'id="cnsa-1.0" met="no" missing="P-384 or DH-3072 key exchange preferred on TLSv1.3"' 'id="weak-groups" severity="warn"' 'id="nist-unapproved" severity="info"'
+
+scan "strong groups only" "$DIR/p384-root.crt" $(chain p384) -tls1_3 -groups X25519MLKEM768:P-384 -ciphersuites TLS_AES_256_GCM_SHA384
+expect 'id="cnsa-1.0" met="yes"'
+refuse 'id="weak-groups"' 'id="nist-unapproved"'
+
+scan "P-521 server key" "$DIR/p521-root.crt" $(chain p521) $CNSA1
+expect 'id="cnsa-1.0" met="no"' 'P-384 or RSA-3072 server key'
+refuse 'id="leaf-key"'
+
+scan "key usage outside the CNSA profile" "$DIR/usage-root.crt" $(chain usage) $CNSA1
+expect 'id="cnsa-1.0" met="no" missing="certificate key usage as in the CNSA profile"'
+
+scan "early data" "$DIR/p384-root.crt" $(chain p384) $CNSA1 -early_data
+expect 'id="cnsa-1.0" met="no" missing="early data (0-RTT) disabled"'
+
+scan "CNSA 2.0 server, root not seen" "$DIR/none" $(chain mldsa) -tls1_3 -groups MLKEM1024
+expect 'id="cnsa-2.0" met="unknown" missing="the root CA was not seen"'
+
+scan "CNSA 2.0 available but not preferred" "$DIR/mldsa-root.crt" $(chain mldsa) -tls1_3 -serverpref -groups X25519MLKEM768/MLKEM1024
+expect 'id="cnsa-2.0" met="no" missing="ML-KEM-1024 preferred"'
+
+scan "CNSA 2.0 preferred, others accepted" "$DIR/mldsa-root.crt" $(chain mldsa) -tls1_3 -serverpref -groups MLKEM1024/X25519MLKEM768
+expect 'id="cnsa-2.0" met="yes"' 'id="cnsa2-only" severity="info"'
+
+scan "CNSA 2.0 server" "$DIR/mldsa-root.crt" $(chain mldsa) -tls1_3 -groups MLKEM1024 -ciphersuites TLS_AES_256_GCM_SHA384
+expect 'version="1.3" enabled="1"' 'verdict="post-quantum"' 'id="cnsa-2.0" met="yes"' 'id="asd-ism-2030" met="yes"' 'id="nist-signatures" met="yes"' 'name="MLKEM1024" kind="pure"'
+
+scan "two certificates" "$DIR/p384-root.crt" $(chain p384) -dcert "$DIR/mldsa.crt" -dkey "$DIR/mldsa.key" -dcert_chain "$DIR/mldsa-int.crt"
+expect 'client="browsers" trusted="1"' 'client="ML-DSA clients"'
+
+scan "P-256 only in the alternate chain" "$DIR/rsa-root.crt" $(chain rsa) -dcert "$DIR/p256int.crt" -dkey "$DIR/p256int.key" -dcert_chain "$DIR/p256int-int.crt"
+expect 'client="ECDSA-only clients"' 'id="p256-ca" severity="pass"' 'id="p256-ca-alternate" severity="warn"'
+
+scan "broken ciphers and RSA key transport" "$DIR/rsa-root.crt" $(chain rsa) -cipher NULL-SHA256:AES256-SHA256@SECLEVEL=0
+expect 'id="broken-ciphers" severity="fail"' 'TLS_RSA_WITH_NULL_SHA256' 'id="obsolete-key-exchange" severity="warn"'
+
+scan "modern TLSv1.2 only" "$DIR/rsa-root.crt" $(chain rsa) -cipher ECDHE+AESGCM
+refuse 'id="broken-ciphers"' 'id="obsolete-key-exchange"' 'id="incomplete"' 'id="browser-offer-fails"' 'id="extended-master-secret"'
+
+scan "TLSv1.2 with P-384" "$DIR/rsa-root.crt" $(chain rsa) -tls1_2 -groups P-384
+expect 'id="tls12-p384" severity="pass"'
+refuse 'id="weak-groups"'
+
+scan "TLSv1.2 with P-256 and no Extended Master Secret" "$DIR/rsa-root.crt" $(chain rsa) -tls1_2 -groups P-256 -no_ems
+expect 'id="tls12-p384" severity="warn"' 'id="extended-master-secret" severity="warn"' 'secp256r1 (TLSv1.2)'
+
+scan "ML-KEM-512 only" "$DIR/p384-root.crt" $(chain p384) -tls1_3 -groups MLKEM512
+expect 'version="1.3" enabled="1"' 'name="MLKEM512" kind="pure"' 'id="ncsc-pq-tls13" met="no"' 'client="browsers"'
+
+scan "a group the scanner doesn't offer" "$DIR/p384-root.crt" $(chain p384) -tls1_3 -groups brainpoolP384r1tls13
+expect 'verdict="inconclusive"' 'id="nothing-negotiated" severity="warn"' 'id="ncsc-pq-tls13" met="unknown"'
+
+scan "pure ML-KEM only" "$DIR/p384-root.crt" $(chain p384) -groups MLKEM1024:P-384
+expect 'id="eu-acm-3.0" met="no" missing="a hybrid ML-KEM group"' 'id="nist-key-establishment" met="yes"'
+
+scan_faulty "working proxy" none $(chain p384)
+expect 'verdict="key-exchange-ready"' 'id="eu-acm-3.0" met="yes"'
+refuse 'id="incomplete"' 'id="browser-offer-fails"'
+[ -n "${SHOW_COUNT:-}" ] && echo "connections per scan: $(cat "$DIR/count")"
+
+scan_faulty "big first messages are dropped" "drop-big 1200" $(chain p384)
+expect 'verdict="not-ready"' 'id="browser-offer-fails" severity="fail"'
+refuse 'id="incomplete"'
+
+scan_faulty "the same on a TLSv1.2 server" "drop-big 1200" $(chain p384) -tls1_2
+expect 'verdict="not-ready"' 'id="browser-offer-fails" severity="fail"' 'id="tls13" severity="fail"'
+
+# Post-quantum works here, but the server cuts the scanner off before it can tell.
+scan_faulty "connection limit" "limit 8" $(chain p384)
+expect 'verdict="inconclusive"' 'id="incomplete" severity="warn"' 'id="ncsc-pq-tls13" met="unknown"'
+refuse 'id="pq-key-exchange"' 'id="tls13" severity="fail"'
+
+scan_faulty "server goes silent" "silent 20" $(chain p384)
+expect 'browser-group="X25519MLKEM768"' 'id="incomplete" severity="warn"'
+refuse 'verdict="not-ready"'
+
+scan_faulty "refuses by hanging up" hang-up $(chain p384) -groups X25519:P-384
+expect 'verdict="not-ready"' 'id="pq-key-exchange" severity="fail"'
+refuse 'id="incomplete"' 'id="browser-offer-fails"'
+
+# The same name and port, but a different server on IPv4 and IPv6.
+NAME="addresses differ"
+PORT=$((PORT + 1))
+$OPENSSL s_server -4 -accept "127.0.0.1:$PORT" -quiet $(chain p384) >/dev/null 2>&1 & SERVER=$!
+$OPENSSL s_server -6 -accept "[::1]:$PORT" -quiet $(chain p384) -groups X25519:P-384 >/dev/null 2>&1 & EXTRA=$!
+sleep 1
+run "$DIR/p384-root.crt" "localhost:$PORT"
+expect 'id="mixed-addresses" severity="fail"' 'ip="127.0.0.1" answered="1" group="X25519MLKEM768"' 'ip="::1" answered="1" group="x25519"'
+kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+
+NAME="HTTP headers"
+PORT=$((PORT + 1))
+python3 tests/http_server.py "$PORT" "$DIR/p384.crt" "$DIR/p384.key" 'cloudflare <"&>' & SERVER=$!
+sleep 1
+run "$DIR/p384-root.crt" --sni-name=localhost "127.0.0.1:$PORT"
+expect 'id="platform" severity="info"' 'server="cloudflare &lt;&quot;&amp;&gt;"'
+kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; SERVER=
+
+[ "$failures" -eq 0 ] && echo "test_pqc_scan: all tests passed"
+exit $((failures != 0))

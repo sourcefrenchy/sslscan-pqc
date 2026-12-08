@@ -1,0 +1,679 @@
+/* Unit tests for the policy in pqc.c.  Run with `make check`. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../pqc.h"
+
+static int failures = 0;
+#define CHECK(cond) do { if (!(cond)) { failures++; fprintf(stderr, "%s:%d: FAILED: %s\n", __func__, __LINE__, #cond); } } while (0)
+
+static const time_t NOW = 1796688000; /* 8 Dec 2026 */
+
+static struct pqc_cert cert(const char *subject, enum pqc_key_type type, int bits, int hash, int self_signed) {
+  struct pqc_cert c;
+  memset(&c, 0, sizeof(c));
+  snprintf(c.subject, sizeof(c.subject), "%s", subject);
+  snprintf(c.key_name, sizeof(c.key_name), "type%d-%d", type, bits);
+  c.key_type = type;
+  c.key_bits = bits;
+  c.is_nist_curve = type == PQC_KEY_EC;
+  c.is_p256 = type == PQC_KEY_EC && bits == 256;
+  c.sig_hash_bits = hash;
+  c.sig_is_pq = type == PQC_KEY_MLDSA;
+  if (c.sig_is_pq)
+    snprintf(c.sig_name, sizeof(c.sig_name), "ML-DSA-%d", bits);
+  c.usage_ok = c.eku_ok = c.has_revocation = 1;
+  c.self_signed = self_signed;
+  c.not_after = NOW + 60 * 86400;
+  return c;
+}
+
+/* A well-configured public site as of December 2026: hybrid key exchange, P-384 chain. */
+static struct pqc_facts good_site(void) {
+  struct pqc_facts f;
+  memset(&f, 0, sizeof(f));
+  f.now = NOW;
+  f.tls12 = f.tls13 = 1;
+  f.cnsa1_tls13 = (struct pqc_session){.connected = 1, .cipher = 0x1302, .group = GROUP_SECP384R1, .sig_hash_bits = 384};
+  f.cnsa1_tls12 = (struct pqc_session){.connected = 1, .cipher = 0xc02c, .group = GROUP_SECP384R1, .sig_hash_bits = 384};
+  f.cnsa2 = (struct pqc_session){.connected = 1, .cipher = 0x1302, .group = GROUP_X25519MLKEM768, .sig_hash_bits = 384};
+  f.groups[f.n_groups++] = GROUP_X25519;
+  f.groups[f.n_groups++] = GROUP_SECP384R1;
+  f.groups[f.n_groups++] = GROUP_X25519MLKEM768;
+  f.browser_group = f.reversed_group = GROUP_X25519MLKEM768;
+  f.n_chains = 1;
+  f.chains[0].label = "browser";
+  f.chains[0].trusted = 1;
+  f.chains[0].n_certs = 3;
+  f.chains[0].certs[0] = cert("leaf", PQC_KEY_EC, 384, 384, 0);
+  f.chains[0].certs[1] = cert("inter", PQC_KEY_EC, 384, 384, 0);
+  f.chains[0].certs[2] = cert("root", PQC_KEY_EC, 384, 256, 1);
+  return f;
+}
+
+static const struct pqc_finding *find(const struct pqc_report *r, const char *id) {
+  for (int i = 0; i < r->n_findings; i++)
+    if (strcmp(r->findings[i].id, id) == 0)
+      return &r->findings[i];
+  return NULL;
+}
+
+static int severity(const struct pqc_report *r, const char *id) {
+  const struct pqc_finding *f = find(r, id);
+  return f ? (int)f->severity : -1;
+}
+
+static void test_good_site(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_KEX_READY);
+  CHECK(r.ncsc.result == PQC_YES);
+  CHECK(r.chrome2027.result == PQC_YES);
+  CHECK(r.cnsa1.result == PQC_YES); /* The root's SHA-256 self-signature must not count. */
+  CHECK(r.cnsa2.result == PQC_NO);
+  CHECK(strstr(r.cnsa2.missing, "ML-KEM-1024") != NULL);
+}
+
+static void test_no_pq(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.n_groups = 2;
+  f.browser_group = f.reversed_group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_NOT_READY);
+  CHECK(r.ncsc.result == PQC_NO);
+  CHECK(severity(&r, "pq-key-exchange") == PQC_FAIL);
+}
+
+static void test_tls12_only(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.tls13 = f.cnsa1_tls13.connected = f.cnsa2.connected = f.n_groups = f.browser_group = f.reversed_group = 0;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_NOT_READY);
+  CHECK(severity(&r, "tls13") == PQC_FAIL);
+  CHECK(r.cnsa1.result == PQC_YES); /* RFC 9151 covers TLSv1.2 as well. */
+  CHECK(r.cnsa2.result == PQC_NO);
+}
+
+static void test_only_obsolete_kyber(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.groups[2] = GROUP_X25519KYBER768;
+  f.browser_group = f.reversed_group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_NOT_READY);
+  CHECK(severity(&r, "obsolete-kyber") == PQC_FAIL);
+}
+
+static void test_p256_intermediate(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.chains[0].certs[1] = cert("WE1", PQC_KEY_EC, 256, 384, 0);
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_ACTION_REQUIRED);
+  CHECK(r.chrome2027.result == PQC_NO);
+  CHECK(strstr(find(&r, "p256-ca")->text, "WE1") != NULL);
+  CHECK(strstr(find(&r, "p256-ca")->text, "97 days") != NULL);
+  CHECK(strstr(find(&r, "p256-ca")->action, "expires before") != NULL);
+
+  f.chains[0].certs[0].not_after = PQC_CHROME_P256_DEADLINE + 1;
+  pqc_assess(&f, &r);
+  CHECK(strstr(find(&r, "p256-ca")->action, "outlives") != NULL);
+}
+
+/* Chrome's rule is about CA keys: a P-256 leaf alone is only advice. */
+static void test_p256_leaf_is_not_a_failure(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.chains[0].certs[0] = cert("leaf", PQC_KEY_EC, 256, 384, 0);
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_KEX_READY);
+  CHECK(r.chrome2027.result == PQC_YES);
+  CHECK(severity(&r, "leaf-key") == PQC_WARN);
+  CHECK(r.cnsa1.result == PQC_NO);
+}
+
+/* Chrome's rule only covers public roots, so an untrusted chain can't be a definite failure. */
+static void test_private_p256_ca(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.chains[0].trusted = 0;
+  f.chains[0].certs[2] = cert("private root", PQC_KEY_EC, 256, 256, 1);
+  pqc_assess(&f, &r);
+  CHECK(r.chrome2027.result == PQC_UNKNOWN);
+  CHECK(severity(&r, "p256-ca") == PQC_WARN);
+  CHECK(r.verdict == PQC_KEX_READY);
+}
+
+static void test_incomplete_chain_is_unknown(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.chains[0].trusted = 0;
+  f.chains[0].n_certs = 1;
+  pqc_assess(&f, &r);
+  CHECK(r.chrome2027.result == PQC_UNKNOWN);
+  CHECK(r.cnsa1.result == PQC_UNKNOWN);
+}
+
+static void test_server_ignores_pq(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.reversed_group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "pq-preference") == PQC_WARN);
+  CHECK(r.verdict == PQC_KEX_READY);
+
+  f.browser_group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_ACTION_REQUIRED);
+}
+
+static void test_legacy_protocols(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.tls10 = 1;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_ACTION_REQUIRED);
+}
+
+static struct pqc_facts cnsa2_site(void) {
+  struct pqc_facts f = good_site();
+  f.tls12 = 0;
+  f.n_groups = 1;
+  f.groups[0] = GROUP_MLKEM1024;
+  f.browser_group = 0;
+  f.reversed_group = GROUP_MLKEM1024;
+  f.chains[0].n_certs = 2;
+  f.chains[0].certs[0] = cert("leaf", PQC_KEY_MLDSA, 87, 0, 0);
+  f.chains[0].certs[1] = cert("root", PQC_KEY_MLDSA, 87, 0, 1);
+  f.cnsa1_tls12.connected = f.cnsa1_tls13.connected = 0;
+  f.cnsa2.group = GROUP_MLKEM1024;
+  return f;
+}
+
+/* Checks that a profile is not met, and says why. */
+#define CHECK_MISSING(profile, facts, what) do { \
+    struct pqc_report rep_; \
+    pqc_assess(&(facts), &rep_); \
+    CHECK(rep_.profile.result == PQC_NO); \
+    CHECK(strstr(rep_.profile.missing, what) != NULL); \
+  } while (0)
+
+/* RFC 9151 (TLS), RFC 8603 (certificates) and table II of PP-26-4956. */
+static void test_cnsa1_rules(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+
+  f.chains[0].certs[0] = cert("leaf", PQC_KEY_EC, 521, 384, 0);
+  CHECK_MISSING(cnsa1, f, "P-384 or RSA-3072 server key");
+  pqc_assess(&f, &r);
+  CHECK(find(&r, "leaf-key") == NULL); /* Not in the suite, but not one of the weak curves NSA warns about. */
+
+  f = good_site(); f.chains[0].certs[0].sig_hash_bits = 512;
+  CHECK_MISSING(cnsa1, f, "SHA-384 certificate signatures");
+  f = good_site(); f.cnsa1_tls13.sig_hash_bits = 256;
+  CHECK_MISSING(cnsa1, f, "SHA-384 handshake signature");
+  f = good_site(); f.cnsa1_tls13.cipher = 0x1301;
+  CHECK_MISSING(cnsa1, f, "AES-256-GCM");
+  f = good_site(); f.cnsa1_tls13.group = GROUP_X25519; /* P-384 is accepted, but not chosen. */
+  CHECK_MISSING(cnsa1, f, "P-384 or DH-3072 key exchange");
+  f = good_site(); f.tls11 = 1;
+  CHECK_MISSING(cnsa1, f, "TLSv1.1 disabled");
+  f = good_site(); f.early_data = 1;
+  CHECK_MISSING(cnsa1, f, "0-RTT");
+  f = good_site(); f.chains[0].certs[1].usage_ok = 0;
+  CHECK_MISSING(cnsa1, f, "key usage");
+  f = good_site(); f.chains[0].certs[0].has_revocation = 0;
+  CHECK_MISSING(cnsa1, f, "CRL or OCSP");
+  f = good_site(); f.cnsa1_tls12.cipher = 0xc030; f.cnsa1_tls12.group = 0; /* TLSv1.3 is fine, TLSv1.2 is not. */
+  CHECK_MISSING(cnsa1, f, "on TLSv1.2");
+  f = good_site(); f.cnsa1_tls13.connected = 0;
+  CHECK_MISSING(cnsa1, f, "TLSv1.3");
+
+  /* Finite-field DH and, in TLSv1.2, RSA key transport are allowed. */
+  f = good_site(); f.cnsa1_tls13.group = GROUP_FFDHE3072;
+  f.cnsa1_tls12 = (struct pqc_session){.connected = 1, .cipher = 0x009f, .dh_bits = 3072, .sig_hash_bits = 384};
+  pqc_assess(&f, &r);
+  CHECK(r.cnsa1.result == PQC_YES);
+  f.cnsa1_tls12.dh_bits = 2048;
+  CHECK_MISSING(cnsa1, f, "on TLSv1.2");
+  f.cnsa1_tls12 = (struct pqc_session){.connected = 1, .cipher = 0x009d};
+  pqc_assess(&f, &r);
+  CHECK(r.cnsa1.result == PQC_YES);
+
+  /* A CNSA client can get a better certificate than a browser does. */
+  f = good_site();
+  f.n_chains = 2;
+  f.chains[1] = f.chains[0];
+  f.chains[0].certs[0] = cert("leaf", PQC_KEY_EC, 256, 256, 0);
+  f.cnsa1_tls12.chain = f.cnsa1_tls13.chain = 1;
+  pqc_assess(&f, &r);
+  CHECK(r.cnsa1.result == PQC_YES);
+
+  f = good_site(); f.n_chains = 0; f.cnsa1_tls12.connected = f.cnsa1_tls13.connected = 0;
+  pqc_assess(&f, &r);
+  CHECK(r.cnsa1.result == PQC_UNKNOWN);
+}
+
+/* draft-becker-cnsa2-tls-profile and draft-jenkins-cnsa2-pkix-profile. */
+static void test_cnsa2_rules(void) {
+  struct pqc_facts f = cnsa2_site();
+  struct pqc_report r;
+
+  f.groups[f.n_groups++] = GROUP_X25519MLKEM768; f.cnsa2.group = GROUP_X25519MLKEM768;
+  CHECK_MISSING(cnsa2, f, "ML-KEM-1024 preferred");
+  f = cnsa2_site(); f.groups[0] = f.cnsa2.group = GROUP_SECP384R1MLKEM1024; /* NSA does not count the hybrid. */
+  CHECK_MISSING(cnsa2, f, "pure ML-KEM-1024");
+  f = cnsa2_site(); f.cnsa2.cipher = 0x1301;
+  CHECK_MISSING(cnsa2, f, "AES-256-GCM");
+  f = cnsa2_site(); f.early_data = 1;
+  CHECK_MISSING(cnsa2, f, "0-RTT");
+  f = cnsa2_site(); f.tls10 = 1;
+  CHECK_MISSING(cnsa2, f, "TLSv1.1 disabled");
+  f = cnsa2_site(); f.chains[0].certs[0].eku_ok = 0;
+  CHECK_MISSING(cnsa2, f, "key usage");
+  f = cnsa2_site(); f.tls12 = 1; /* TLSv1.2 must follow CNSA 1.0, and here it does not. */
+  CHECK_MISSING(cnsa2, f, "TLSv1.2");
+  f = cnsa2_site(); snprintf(f.chains[0].certs[0].sig_name, sizeof(f.chains[0].certs[0].sig_name), "SLH-DSA-SHA2-256s");
+  CHECK_MISSING(cnsa2, f, "ML-DSA-87 certificate chain");
+
+  /* Holding an ML-DSA certificate is not enough if a CNSA client is given another one. */
+  f = cnsa2_site();
+  f.n_chains = 2;
+  f.chains[1] = good_site().chains[0];
+  f.cnsa2.chain = 1;
+  CHECK_MISSING(cnsa2, f, "ML-DSA-87 certificate chain");
+
+  f = cnsa2_site(); f.chains[0].trusted = 0; f.chains[0].n_certs = 1; /* The root was never seen. */
+  pqc_assess(&f, &r);
+  CHECK(r.cnsa2.result == PQC_UNKNOWN);
+  CHECK(r.cnsa2.missing[0] != '\0');
+
+  f = cnsa2_site();
+  pqc_assess(&f, &r);
+  CHECK(find(&r, "cnsa2-only") == NULL);
+  f.groups[f.n_groups++] = GROUP_X25519MLKEM768;
+  pqc_assess(&f, &r);
+  CHECK(r.cnsa2.result == PQC_YES); /* Allowed during the transition. */
+  CHECK(severity(&r, "cnsa2-only") == PQC_INFO);
+}
+
+/* PP-26-4956, action 2: remove weaker elliptic curve and DH options. */
+static void test_weak_groups(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "weak-groups") == PQC_WARN);
+  CHECK(strstr(find(&r, "weak-groups")->text, "x25519") != NULL);
+  CHECK(strstr(find(&r, "weak-groups")->text, "secp384r1") == NULL);
+  CHECK(severity(&r, "nist-unapproved") == PQC_INFO);
+
+  f.groups[0] = GROUP_SECP521R1;
+  pqc_assess(&f, &r);
+  CHECK(find(&r, "weak-groups") == NULL);
+  CHECK(find(&r, "nist-unapproved") == NULL); /* X25519 inside a hybrid is fine. */
+  f.chacha20 = 1;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "nist-unapproved") == PQC_INFO);
+}
+
+static void test_cnsa2_server(void) {
+  struct pqc_facts f = cnsa2_site();
+  struct pqc_report r;
+  pqc_assess(&f, &r);
+  CHECK(r.cnsa2.result == PQC_YES);
+  CHECK(r.verdict == PQC_FULL);
+
+  /* ML-DSA-65 is post-quantum, but is not CNSA 2.0. */
+  f.chains[0].certs[0].key_bits = 65;
+  pqc_assess(&f, &r);
+  CHECK(r.cnsa2.result == PQC_NO);
+
+  /* A post-quantum leaf signed by a classical CA is not a post-quantum chain. */
+  f = good_site();
+  f.chains[0].certs[0] = cert("leaf", PQC_KEY_MLDSA, 87, 384, 0);
+  f.chains[0].certs[0].sig_is_pq = 0;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_KEX_READY);
+  CHECK(severity(&r, "pq-authentication") == PQC_WARN);
+}
+
+/* IR 8547: hybrids count if one component is approved, every ML-KEM size is approved, and no classical signature is. */
+static void test_nist(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  pqc_assess(&f, &r);
+  CHECK(r.nist_kex.result == PQC_YES);
+  CHECK(r.nist_sig.result == PQC_NO); /* P-384 is not enough. */
+
+  f.browser_group = GROUP_X25519; /* Enabled, but not used even when the client asks for it first. */
+  pqc_assess(&f, &r);
+  CHECK(r.nist_kex.result == PQC_NO);
+  f.browser_group = GROUP_X25519MLKEM768;
+
+  f.groups[2] = GROUP_X25519KYBER768; /* Draft Kyber is not FIPS 203. */
+  pqc_assess(&f, &r);
+  CHECK(r.nist_kex.result == PQC_NO);
+
+  f.groups[2] = GROUP_MLKEM512; /* Approved by NIST, but not in NCSC's profiles. */
+  pqc_assess(&f, &r);
+  CHECK(r.nist_kex.result == PQC_YES);
+  CHECK(r.ncsc.result == PQC_NO);
+
+  f = good_site();
+  f.chains[0].n_certs = 2;
+  f.chains[0].certs[0] = cert("leaf", PQC_KEY_MLDSA, 44, 0, 0);
+  f.chains[0].certs[1] = cert("root", PQC_KEY_MLDSA, 65, 0, 1);
+  pqc_assess(&f, &r);
+  CHECK(r.nist_sig.result == PQC_YES);
+  CHECK(r.cnsa2.result == PQC_NO);
+
+  f.chains[0].trusted = 0; /* The root was never seen, so it could still be classical. */
+  f.chains[0].n_certs = 1;
+  pqc_assess(&f, &r);
+  CHECK(r.nist_sig.result == PQC_UNKNOWN);
+
+  f.n_chains = 0;
+  pqc_assess(&f, &r);
+  CHECK(r.nist_sig.result == PQC_UNKNOWN);
+}
+
+static void test_no_certificate(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.n_chains = 0;
+  pqc_assess(&f, &r);
+  CHECK(r.chrome2027.result == PQC_UNKNOWN);
+  CHECK(r.cnsa2.result == PQC_NO);
+}
+
+static size_t make_hello(unsigned char *b, int hrr) {
+  static const unsigned char magic[4] = {0xcf, 0x21, 0xad, 0x74};
+  static const unsigned char tail[] = {0x00, 0x13, 0x02, 0x00, 0x00, 0x0c, 0x00, 0x2b, 0x00, 0x02, 0x03, 0x04, 0x00, 0x33, 0x00, 0x02, 0x11, 0xec};
+  static const unsigned char hrr_random[32] = {
+    0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
+    0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c};
+  size_t body = 2 + 32 + sizeof(tail);
+  memset(b, 0, 9 + body);
+  b[0] = 0x16; b[1] = 3; b[2] = 3; b[4] = (unsigned char)(4 + body);
+  b[5] = 2; b[8] = (unsigned char)body;
+  b[9] = 3; b[10] = 3;
+  if (hrr) memcpy(b + 11, hrr_random, 32); else memcpy(b + 11, magic, 4);
+  memcpy(b + 43, tail, sizeof(tail));
+  return 9 + body;
+}
+
+static void test_parse_server_hello(void) {
+  unsigned char b[256];
+  struct pqc_server_hello sh;
+  size_t len = make_hello(b, 0);
+  CHECK(pqc_parse_server_hello(b, len, &sh) == 1);
+  CHECK(sh.is_tls13 && !sh.is_hrr && sh.cipher == 0x1302 && sh.group == GROUP_X25519MLKEM768);
+  len = make_hello(b, 1);
+  CHECK(pqc_parse_server_hello(b, len, &sh) == 1 && sh.is_hrr);
+
+  /* Every truncation must be rejected, and every corrupted byte survived. */
+  for (size_t i = 0; i < len; i++)
+    CHECK(pqc_parse_server_hello(b, i, &sh) == 0);
+  /* The exact-size heap copy lets AddressSanitizer catch any over-read. */
+  unsigned char *exact = malloc(len);
+  for (size_t i = 0; i < len; i++)
+    for (int v = 0; v < 256; v++) {
+      memcpy(exact, b, len);
+      exact[i] = (unsigned char)v;
+      pqc_parse_server_hello(exact, len, &sh);
+    }
+  free(exact);
+  CHECK(pqc_parse_server_hello(NULL, 0, &sh) == 0);
+}
+
+/* A server that stops answering must not be reported as lacking something. */
+static void test_unanswered(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.unanswered = 3; /* Post-quantum was seen anyway, so the verdict stands. */
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_KEX_READY);
+  CHECK(severity(&r, "incomplete") == PQC_WARN);
+
+  f.n_groups = 2;
+  f.browser_group = f.reversed_group = 0;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_INCONCLUSIVE);
+  CHECK(severity(&r, "pq-key-exchange") == -1);
+  CHECK(r.ncsc.result == PQC_UNKNOWN && r.eu_kex.result == PQC_UNKNOWN && r.nist_kex.result == PQC_UNKNOWN);
+
+  f.tls13 = 0; /* The version test could have been dropped too. */
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_INCONCLUSIVE);
+  CHECK(severity(&r, "tls13") == -1);
+
+  f = good_site(); /* A browser-like client did get an answer, and it was classical. */
+  f.unanswered = 1;
+  f.n_groups = 2;
+  f.browser_group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_NOT_READY);
+}
+
+static void test_browser_offer_fails(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.n_groups = 2;
+  f.browser_group = f.reversed_group = 0;
+  f.browser_offer_fails = 1;
+  f.unanswered = 8; /* Explained by the dropped messages, so not inconclusive. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "browser-offer-fails") == PQC_FAIL);
+  CHECK(r.verdict == PQC_NOT_READY);
+  f.tls13 = 0;
+  f.n_groups = 0;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "browser-offer-fails") == PQC_FAIL);
+  CHECK(r.verdict == PQC_NOT_READY);
+}
+
+static void test_addresses(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.n_addresses = 3;
+  f.addresses[0] = (struct pqc_address){"192.0.2.1", 1, GROUP_X25519MLKEM768};
+  f.addresses[1] = (struct pqc_address){"192.0.2.2", 1, GROUP_X25519MLKEM768};
+  f.addresses[2] = (struct pqc_address){"192.0.2.3", 0, 0}; /* No answer says nothing about post-quantum. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "mixed-addresses") == -1);
+  CHECK(r.verdict == PQC_KEX_READY);
+
+  f.addresses[1].group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "mixed-addresses") == PQC_FAIL);
+  CHECK(strstr(find(&r, "mixed-addresses")->text, "192.0.2.2") != NULL);
+  CHECK(strstr(find(&r, "mixed-addresses")->text, "192.0.2.1") == NULL);
+  CHECK(r.verdict == PQC_ACTION_REQUIRED);
+
+  f.addresses[1].group = 0; /* Answered with TLSv1.2. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "mixed-addresses") == PQC_FAIL);
+}
+
+static void test_weak_today(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.rsa_transport = 1;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "obsolete-key-exchange") == PQC_WARN);
+  CHECK(strstr(find(&r, "obsolete-key-exchange")->text, "DHE") == NULL);
+  CHECK(r.verdict == PQC_KEX_READY);
+  f.weak_cipher = "TLS_RSA_WITH_3DES_EDE_CBC_SHA";
+  pqc_assess(&f, &r);
+  CHECK(strstr(find(&r, "broken-ciphers")->text, "3DES") != NULL);
+  CHECK(r.verdict == PQC_ACTION_REQUIRED);
+
+  f = good_site();
+  f.chains[0].certs[2].sig_hash_bits = 160; /* A root's own signature doesn't matter. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "weak-certificate") == -1);
+  f.chains[0].certs[1].sig_hash_bits = 160;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "weak-certificate") == PQC_FAIL);
+  f = good_site();
+  f.chains[0].certs[0] = cert("leaf", PQC_KEY_RSA, 1024, 256, 0);
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "weak-certificate") == PQC_FAIL);
+}
+
+/* ECCG ACM 3.0 agrees only to hybrids in TLS, so pure ML-KEM doesn't count. */
+static void test_eu(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  pqc_assess(&f, &r);
+  CHECK(r.eu_kex.result == PQC_YES);
+  f.groups[2] = GROUP_MLKEM1024;
+  f.browser_group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(r.eu_kex.result == PQC_NO);
+  CHECK(r.ncsc.result == PQC_YES);
+  f.groups[2] = GROUP_X25519MLKEM768; /* Enabled, but not used. */
+  pqc_assess(&f, &r);
+  CHECK(r.eu_kex.result == PQC_NO);
+}
+
+static void test_http_headers(void) {
+  struct pqc_software s;
+#define HEADERS(text) pqc_parse_http_headers("HTTP/1.1 200 OK\r\n" text "\r\n", &s)
+  HEADERS("server: cloudflare\r\n");
+  CHECK(s.platform && strcmp(s.platform, "Cloudflare") == 0);
+  HEADERS("Server: nginx\r\nVia: 1.1 abc.cloudfront.net (CloudFront)\r\n"); /* The CDN is in front. */
+  CHECK(s.platform && strcmp(s.platform, "Amazon CloudFront") == 0);
+  HEADERS("Server: Apache/2.4.57 (Unix) OpenSSL/3.0.9\r\n");
+  CHECK(s.platform == NULL);
+  CHECK(strcmp(s.server, "Apache/2.4.57 (Unix) OpenSSL/3.0.9") == 0);
+  CHECK(s.openssl_major == 3 && s.openssl_minor == 0);
+  HEADERS("Server: a\033[31mb\r\n"); /* Must not reach the terminal. */
+  CHECK(strcmp(s.server, "a?[31mb") == 0);
+  HEADERS("X-Note: Server: cloudflare\r\n\r\nServer: cloudflare\r\n"); /* Not a header name; then the body. */
+  CHECK(s.platform == NULL && s.server[0] == 0);
+  pqc_parse_http_headers("220 mail ready\r\nServer: cloudflare\r\n", &s);
+  CHECK(s.platform == NULL && s.server[0] == 0);
+  pqc_parse_http_headers("", &s);
+  CHECK(s.server[0] == 0);
+
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  HEADERS("Server: Apache OpenSSL/3.0.9\r\n");
+  f.software = s;
+  pqc_assess(&f, &r); /* Post-quantum works, whatever the header says. */
+  CHECK(severity(&r, "old-openssl") == -1);
+  f.n_groups = 2;
+  f.browser_group = f.reversed_group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "old-openssl") == PQC_INFO);
+  f.software.openssl_minor = 5;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "old-openssl") == -1);
+}
+
+/* Every handshake was refused, but by a server that is there: that says nothing about its key exchange. */
+static void test_nothing_negotiated(void) {
+  struct pqc_facts f;
+  struct pqc_report r;
+  memset(&f, 0, sizeof(f));
+  f.now = NOW;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_INCONCLUSIVE);
+  CHECK(severity(&r, "nothing-negotiated") == PQC_WARN);
+  CHECK(severity(&r, "tls13") == -1);
+  CHECK(r.ncsc.result == PQC_UNKNOWN && r.asd2030.result == PQC_UNKNOWN);
+  CHECK(strcmp(r.ncsc.missing, "no connection could be made") == 0);
+
+  f.ssl_legacy = 1; /* An SSLv3-only server is known to be bad. */
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_NOT_READY);
+  CHECK(severity(&r, "nothing-negotiated") == -1);
+}
+
+static void test_tls12(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "tls12-p384") == PQC_PASS);
+  CHECK(severity(&r, "extended-master-secret") == -1);
+  CHECK(strstr(find(&r, "weak-groups")->text, "TLSv1.2") == NULL);
+
+  f.p256_tls12 = (struct pqc_session){.connected = 1, .group = GROUP_SECP256R1};
+  pqc_assess(&f, &r);
+  CHECK(strstr(find(&r, "weak-groups")->text, "secp256r1 (TLSv1.2)") != NULL);
+
+  f.cnsa1_tls12.group = GROUP_X25519;
+  f.cnsa1_tls12.no_ems = 1;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "tls12-p384") == PQC_WARN);
+  CHECK(severity(&r, "extended-master-secret") == PQC_WARN);
+  CHECK(r.verdict == PQC_KEX_READY); /* Advice, not a failure. */
+
+  f.cnsa1_tls12.group = 0; /* RSA or DHE: covered by another finding. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "tls12-p384") == -1);
+}
+
+static void test_asd(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  pqc_assess(&f, &r);
+  CHECK(r.asd2030.result == PQC_NO);
+  CHECK(strcmp(r.asd2030.missing, "TLSv1.2 and older disabled, an ML-KEM-1024 group, ML-DSA-87 certificate chain") == 0);
+
+  f.tls12 = 0;
+  f.groups[f.n_groups++] = GROUP_SECP384R1MLKEM1024;
+  for (int i = 0; i < 3; i++)
+    f.chains[0].certs[i] = cert("pq", PQC_KEY_MLDSA, 87, 0, i == 2);
+  pqc_assess(&f, &r);
+  CHECK(strcmp(r.asd2030.missing, "ML-KEM-1024 preferred") == 0);
+  f.cnsa2.group = GROUP_SECP384R1MLKEM1024; /* Hybrids are not recommended, but allowed. */
+  pqc_assess(&f, &r);
+  CHECK(r.asd2030.result == PQC_YES);
+  f.cnsa2.cipher = 0x1301;
+  pqc_assess(&f, &r);
+  CHECK(strcmp(r.asd2030.missing, "AES-256-GCM preferred") == 0);
+  f.cnsa2.cipher = 0x1302;
+  f.chains[0].certs[1] = cert("pq", PQC_KEY_MLDSA, 65, 0, 0);
+  pqc_assess(&f, &r);
+  CHECK(strcmp(r.asd2030.missing, "ML-DSA-87 certificate chain") == 0);
+}
+
+int main(void) {
+  struct tm tm = *gmtime(&(time_t){PQC_CHROME_P256_DEADLINE});
+  CHECK(tm.tm_year == 127 && tm.tm_mon == 2 && tm.tm_mday == 15 && tm.tm_hour == 0);
+  test_good_site();
+  test_no_pq();
+  test_tls12_only();
+  test_only_obsolete_kyber();
+  test_p256_intermediate();
+  test_p256_leaf_is_not_a_failure();
+  test_private_p256_ca();
+  test_incomplete_chain_is_unknown();
+  test_server_ignores_pq();
+  test_legacy_protocols();
+  test_cnsa2_server();
+  test_nist();
+  test_cnsa1_rules();
+  test_cnsa2_rules();
+  test_weak_groups();
+  test_no_certificate();
+  test_parse_server_hello();
+  test_unanswered();
+  test_browser_offer_fails();
+  test_addresses();
+  test_weak_today();
+  test_eu();
+  test_http_headers();
+  test_nothing_negotiated();
+  test_tls12();
+  test_asd();
+  if (failures == 0)
+    puts("test_pqc: all tests passed");
+  return failures != 0;
+}

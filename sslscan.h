@@ -165,6 +165,7 @@ struct sslCheckOptions
     int groups;
     int groups_all_versions;
     int signature_algorithms;
+    int pqc;
     int starttls_ftp;
     int starttls_imap;
     int starttls_irc;
@@ -206,6 +207,7 @@ struct sslCheckOptions
     char *privateKeyPassword;
 
     // TLS versions supported by the server.
+    unsigned int ssl_legacy_supported; /* SSLv2 or SSLv3. */
     unsigned int tls10_supported;
     unsigned int tls11_supported;
     unsigned int tls12_supported;
@@ -360,6 +362,7 @@ int testfallback(struct sslCheckOptions *, const SSL_METHOD *);
 int testHeartbleed(struct sslCheckOptions *, const SSL_METHOD *);
 int testSupportedGroups(struct sslCheckOptions *options);
 int testSignatureAlgorithms(struct sslCheckOptions *options);
+int testPQC(struct sslCheckOptions *options);
 int testCipher(struct sslCheckOptions *, const SSL_METHOD *);
 int testMissingCiphers(struct sslCheckOptions *options, unsigned int version);
 int testProtocolCiphers(struct sslCheckOptions *, const SSL_METHOD *);

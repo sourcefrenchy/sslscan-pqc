@@ -4,6 +4,9 @@ Changelog
 Unreleased
 Changes: The following are a list of changes
 		 > Fix TLSv1.3 being reported as disabled on servers that only accept pure ML-KEM or SecP hybrid groups
+		 > Assess post-quantum readiness (--pqc)
+		 > Detect ML-DSA signature algorithms and certificate keys
+		 > Fix X25519Kyber768Draft00 never being detected (wrong key share order)
 
 Version: 2.2.4
 Date   : 14/11/2026

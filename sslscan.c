@@ -128,6 +128,7 @@
 #endif
 
 #include "sslscan.h"
+#include "pqc.h"
 
 #if OPENSSL_VERSION_NUMBER < 0x30500000L
 #error "OpenSSL 3.5 or later is required!"
@@ -3458,10 +3459,12 @@ int testHost(struct sslCheckOptions *options)
             COL_GREEN, options->port, RESET, COL_GREEN, options->sniname, RESET);
 
     printf("  %sSSL/TLS Protocols:%s\n", COL_BLUE, RESET);
+    options->ssl_legacy_supported = false;
 
     // Check if SSLv2 is enabled.
     if ((options->sslVersion == ssl_all) || (options->sslVersion == ssl_v2)) {
       if (runSSLv2Test(options)) {
+        options->ssl_legacy_supported = true;
         printf("SSLv2     %senabled%s\n", COL_RED, RESET);
         printf_xml("  <protocol type=\"ssl\" version=\"2\" enabled=\"1\" />\n");
       } else {
@@ -3473,6 +3476,7 @@ int testHost(struct sslCheckOptions *options)
     // Check if SSLv3 is enabled.
     if ((options->sslVersion == ssl_all) || (options->sslVersion == ssl_v3)) {
       if (runSSLv3Test(options)) {
+        options->ssl_legacy_supported = true;
 	printf("SSLv3     %senabled%s\n", COL_RED, RESET);
 	printf_xml("  <protocol type=\"ssl\" version=\"3\" enabled=\"1\" />\n");
       } else {
@@ -3696,6 +3700,15 @@ int testHost(struct sslCheckOptions *options)
         status = showTrustedCAs(options);
     }
 
+    // Post-quantum readiness.  This needs to know about every TLS version, so it can't run on a restricted scan.
+    if (options->pqc)
+    {
+        if (options->sslVersion == ssl_all || options->sslVersion == tls_all)
+            testPQC(options);
+        else
+            printf_error("--pqc can't be combined with options that limit the scan to one protocol version.");
+    }
+
     // XML Output...
     printf_xml(" </ssltest>\n");
 
@@ -3745,6 +3758,7 @@ int main(int argc, char *argv[])
     sslOptions.groups = true;
     sslOptions.groups_all_versions = false;
     sslOptions.signature_algorithms = false;
+    sslOptions.pqc = false;
     sslOptions.starttls_ftp = false;
     sslOptions.starttls_imap = false;
     sslOptions.starttls_irc = false;
@@ -3931,6 +3945,19 @@ int main(int argc, char *argv[])
         // Should we enumerate groups across all supported TLS versions?
         else if (strcmp("--all-groups", argv[argLoop]) == 0)
             options->groups_all_versions = true;
+
+        // Only assess post-quantum readiness
+        else if (strcmp("--pqc", argv[argLoop]) == 0)
+        {
+            options->pqc = true;
+            options->ciphersuites = false;
+            options->reneg = false;
+            options->fallback = false;
+            options->compression = false;
+            options->heartbleed = false;
+            options->groups = false;
+            options->checkCertificate = false;
+        }
 
         // Should we check for signature algorithms?
         else if (strcmp("--show-sigs", argv[argLoop]) == 0)
@@ -4232,6 +4259,7 @@ int main(int argc, char *argv[])
             printf("  %s--no-heartbleed%s      Do not check for OpenSSL Heartbleed (CVE-2014-0160)\n", COL_GREEN, RESET);
             printf("  %s--no-renegotiation%s   Do not check for TLS renegotiation\n", COL_GREEN, RESET);
             printf("  %s--show-sigs%s          Enumerate signature algorithms\n", COL_GREEN, RESET);
+            printf("  %s--pqc%s                Only assess post-quantum readiness\n", COL_GREEN, RESET);
             printf("\n");
             printf("  %s--starttls-ftp%s       STARTTLS setup for FTP\n", COL_GREEN, RESET);
             printf("  %s--starttls-imap%s      STARTTLS setup for IMAP\n", COL_GREEN, RESET);
@@ -6354,6 +6382,830 @@ int testSignatureAlgorithms(struct sslCheckOptions *options) {
   bs_free(&client_hello);
   bs_free(&server_hello);
   return ret;
+}
+
+/* Appends a KeyShareEntry holding a freshly generated public key for the group.  Returns false if the key could not be generated. */
+static int pqcAppendKeyShare(bs *out, uint16_t group) {
+  int ret = false, mlkem = 0, mlkem_first = false;
+  const char *curve = NULL, *ffdhe = NULL;
+  bs *key = NULL;
+
+  switch (group) {
+    case GROUP_SECP256R1: curve = "P-256"; break;
+    case GROUP_SECP384R1: curve = "P-384"; break;
+    case GROUP_SECP521R1: curve = "P-521"; break;
+    case GROUP_X25519: curve = "X25519"; break;
+    case GROUP_X448: curve = "X448"; break;
+    case GROUP_FFDHE2048: ffdhe = "ffdhe2048"; break;
+    case GROUP_FFDHE3072: ffdhe = "ffdhe3072"; break;
+    case GROUP_FFDHE4096: ffdhe = "ffdhe4096"; break;
+    case GROUP_MLKEM512: mlkem = 512; break;
+    case GROUP_MLKEM768: mlkem = 768; break;
+    case GROUP_MLKEM1024: mlkem = 1024; break;
+    case GROUP_SECP256R1MLKEM768: curve = "P-256"; mlkem = 768; break;
+    case GROUP_SECP384R1MLKEM1024: curve = "P-384"; mlkem = 1024; break;
+    case GROUP_X25519MLKEM768: curve = "X25519"; mlkem = 768; mlkem_first = true; break;
+    /* Draft Kyber public keys have the same format as ML-KEM ones.  X25519Kyber768Draft00 put X25519 first. */
+    case GROUP_X25519KYBER768: curve = "X25519"; mlkem = 768; break;
+    case GROUP_SECP256R1KYBER768: curve = "P-256"; mlkem = 768; break;
+    default: return false;
+  }
+
+  bs_new_size(&key, 2048);
+  if (mlkem_first)
+    bs_append_mlkem(mlkem, key);
+
+  if (curve != NULL || ffdhe != NULL) {
+    unsigned char *pub = NULL;
+    EVP_PKEY *pkey = NULL;
+    if (ffdhe != NULL) {
+      EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, "DH", NULL);
+      if (ctx == NULL || EVP_PKEY_keygen_init(ctx) <= 0 || EVP_PKEY_CTX_set_group_name(ctx, ffdhe) <= 0 || EVP_PKEY_generate(ctx, &pkey) <= 0)
+        pkey = NULL;
+      EVP_PKEY_CTX_free(ctx);
+    } else
+      pkey = (curve[0] == 'X') ? EVP_PKEY_Q_keygen(NULL, NULL, curve) : EVP_EC_gen(curve);
+    size_t pub_len = pkey ? EVP_PKEY_get1_encoded_public_key(pkey, &pub) : 0;
+    EVP_PKEY_free(pkey);
+    if (pub_len == 0)
+      goto done;
+    bs_append_bytes(key, pub, pub_len);
+    OPENSSL_free(pub);
+  }
+
+  if (mlkem && !mlkem_first)
+    bs_append_mlkem(mlkem, key);
+
+  bs_append_ushort(out, group);
+  bs_append_ushort(out, bs_get_len(key));
+  bs_append_bs(out, key);
+  ret = true;
+
+ done:
+  bs_free(&key);
+  return ret;
+}
+
+#ifdef _WIN32
+#define SOCK_RESET WSAECONNRESET
+#else
+#define SOCK_RESET ECONNRESET
+#endif
+
+/* A ClientHello to send.  The lists are in order of preference. */
+struct pqc_hello {
+  const uint16_t *groups, *shares;
+  int n_groups, n_shares;
+  bs *ciphers;
+  int tls12;  /* Accept TLSv1.2 too. */
+  int tls13;
+  int pad_to; /* Minimum size in bytes, or 0. */
+};
+
+enum pqc_reply { PQC_ACCEPTED, PQC_REFUSED, PQC_CLOSED, PQC_SILENT };
+
+/* Sends a ClientHello once and classifies the reply.  A connection that closes without a reply can be a refusal or a connection limit, so it is kept apart. */
+static enum pqc_reply pqcSendHello(struct sslCheckOptions *options, const struct pqc_hello *hello, struct pqc_server_hello *sh) {
+  bs *ext = NULL, *key_shares = NULL, *client_hello = NULL, *record = NULL;
+  enum pqc_reply ret = PQC_SILENT;
+  int s = 0;
+
+  memset(sh, 0, sizeof(*sh));
+
+  bs_new_size(&key_shares, 4096);
+  for (int i = 0; i < hello->n_shares; i++)
+    if (!pqcAppendKeyShare(key_shares, hello->shares[i])) {
+      ret = PQC_REFUSED; /* Can't be tested with this OpenSSL. */
+      goto done;
+    }
+
+  ext = makeTLSExtensions(options, 1);
+  if (hello->tls13) {
+    bs_append_ushort(ext, 0x002b); /* supported_versions */
+    bs_append_ushort(ext, hello->tls12 ? 5 : 3);
+    bs_append_bytes(ext, (unsigned char []) {hello->tls12 ? 4 : 2, 0x03, 0x04, 0x03, 0x03}, hello->tls12 ? 5 : 3);
+
+    bs_append_ushort(ext, 0x0033); /* key_share */
+    bs_append_ushort(ext, 2 + bs_get_len(key_shares));
+    bs_append_ushort(ext, bs_get_len(key_shares));
+    bs_append_bs(ext, key_shares);
+  }
+
+  bs_append_ushort(ext, 0x000a); /* supported_groups */
+  bs_append_ushort(ext, 2 + 2 * hello->n_groups);
+  bs_append_ushort(ext, 2 * hello->n_groups);
+  for (int i = 0; i < hello->n_groups; i++)
+    bs_append_ushort(ext, hello->groups[i]);
+
+  int padding = hello->pad_to - (int)bs_get_len(ext);
+  if (padding > 0) {
+    static const unsigned char zeros[2048];
+    padding = padding < (int)sizeof(zeros) ? padding : (int)sizeof(zeros);
+    bs_append_ushort(ext, 0x0015); /* padding */
+    bs_append_ushort(ext, padding);
+    bs_append_bytes(ext, (unsigned char *)zeros, padding);
+  }
+  tlsExtensionUpdateLength(ext);
+
+  client_hello = makeClientHello(options, hello->tls13 ? TLSv1_3 : TLSv1_2, hello->ciphers, ext);
+
+  s = tcpConnect(options);
+  if (s == 0)
+    goto done;
+  if (send(s, bs_get_bytes(client_hello), bs_get_len(client_hello), 0) <= 0) {
+    ret = PQC_CLOSED;
+    goto done;
+  }
+
+  /* Look at the first byte before reading, to tell a closed connection and a timeout from an alert. */
+  unsigned char type = 0;
+  int n = recv(s, (char *)&type, 1, MSG_PEEK);
+  if (n == 0 || (n < 0 && sock_errno == SOCK_RESET))
+    ret = PQC_CLOSED;
+  if (n <= 0)
+    goto done;
+
+  ret = PQC_REFUSED;
+  if (type != 0x16)
+    goto done;
+  record = getServerHello(s);
+  if (record == NULL || !pqc_parse_server_hello(bs_get_bytes(record), bs_get_len(record), sh))
+    goto done;
+
+  if (!sh->is_tls13)
+    ret = hello->tls12 ? PQC_ACCEPTED : PQC_REFUSED;
+  for (int i = 0; sh->is_tls13 && i < hello->n_groups; i++)
+    if (sh->group == hello->groups[i])
+      ret = PQC_ACCEPTED;
+
+ done:
+  if (s != 0)
+    close(s);
+  if (ret != PQC_ACCEPTED)
+    memset(sh, 0, sizeof(*sh));
+  bs_free(&ext);
+  bs_free(&key_shares);
+  bs_free(&client_hello);
+  bs_free(&record);
+  return ret;
+}
+
+/* Keeps count of missing replies during one assessment. */
+struct pqc_tally {
+  int closed, silent;
+};
+
+/* Sends a ClientHello, and repeats it if there was no reply.  Returns true if the server accepted it. */
+static int pqcProbe(struct sslCheckOptions *options, const struct pqc_hello *hello, struct pqc_tally *tally, struct pqc_server_hello *sh) {
+  enum pqc_reply reply = pqcSendHello(options, hello, sh);
+  if (reply == PQC_CLOSED || (reply == PQC_SILENT && tally->silent < 3)) { /* Each silent test costs a full timeout. */
+    SLEEPMS(250);
+    reply = pqcSendHello(options, hello, sh);
+  }
+  tally->closed += reply == PQC_CLOSED;
+  tally->silent += reply == PQC_SILENT;
+  return reply == PQC_ACCEPTED;
+}
+
+/* Makes a list of the cipher suites whose IANA name contains any of the words. */
+static bs *pqcCiphersNamed(const char *const *words, int n_words) {
+  bs *list = NULL;
+  bs_new_size(&list, 256);
+  for (size_t i = 0; i < sizeof(missing_ciphersuites) / sizeof(missing_ciphersuites[0]); i++)
+    for (int w = 0; w < n_words; w++)
+      if (missing_ciphersuites[i].id != 0 && strstr(missing_ciphersuites[i].protocol_name, words[w])) {
+        bs_append_ushort(list, missing_ciphersuites[i].id);
+        break;
+      }
+  return list;
+}
+
+/* Copies a string from a certificate, dropping anything that could corrupt the terminal. */
+static void pqcCopyPrintable(char *dst, size_t dst_len, const char *src) {
+  size_t i = 0;
+  for (; src[i] != '\0' && i < dst_len - 1; i++)
+    dst[i] = (src[i] >= 0x20 && src[i] < 0x7f) ? src[i] : '?';
+  dst[i] = '\0';
+}
+
+/* Checks a certificate's extensions against RFC 8603 section 6 and draft-jenkins-cnsa2-pkix-profile section 7, which agree on these. */
+static int pqcUsageFollowsCNSA(X509 *x, int is_leaf) {
+  const uint32_t ca_bits = KU_KEY_CERT_SIGN | KU_CRL_SIGN, optional = KU_DIGITAL_SIGNATURE | KU_NON_REPUDIATION;
+  uint32_t flags = X509_get_extension_flags(x), usage = X509_get_key_usage(x);
+  int self_signed = X509_self_signed(x, 0) == 1;
+  int ku = X509_get_ext_by_NID(x, NID_key_usage, -1), bc = X509_get_ext_by_NID(x, NID_basic_constraints, -1);
+
+  if (X509_get_version(x) != X509_VERSION_3 || (flags & EXFLAG_INVALID) || ku < 0 || !X509_EXTENSION_get_critical(X509_get_ext(x, ku)))
+    return false;
+  if (!self_signed && X509_get0_authority_key_id(x) == NULL)
+    return false;
+  if (is_leaf) /* A signing key, or an RSA key used only for key transport. */
+    return (usage & ~(uint32_t)KU_NON_REPUDIATION) == KU_DIGITAL_SIGNATURE ||
+           (usage == KU_KEY_ENCIPHERMENT && EVP_PKEY_is_a(X509_get0_pubkey(x), "RSA"));
+  return (flags & EXFLAG_CA) && bc >= 0 && X509_EXTENSION_get_critical(X509_get_ext(x, bc)) && X509_get0_subject_key_id(x) != NULL &&
+         (usage & ca_bits) == ca_bits && (usage & ~(ca_bits | optional)) == 0 && !(self_signed && X509_get_pathlen(x) != -1);
+}
+
+static int pqcHasRevocation(X509 *x) {
+  int found = X509_get_ext_by_NID(x, NID_crl_distribution_points, -1) >= 0;
+  STACK_OF(OPENSSL_STRING) *ocsp = X509_get1_ocsp(x);
+  found |= sk_OPENSSL_STRING_num(ocsp) > 0;
+  X509_email_free(ocsp);
+  return found;
+}
+
+static void pqcDescribeCert(X509 *x, struct pqc_cert *c, int is_leaf) {
+  char buf[256] = {0};
+  EVP_PKEY *key = X509_get0_pubkey(x);
+  const X509_NAME *name = X509_get_subject_name(x);
+  int md_nid = NID_undef, pk_nid = NID_undef;
+  struct tm tm;
+
+  memset(c, 0, sizeof(*c));
+
+  /* The CN is the most readable name, but some CAs only have an O or OU. */
+  if (X509_NAME_get_text_by_NID((X509_NAME *)name, NID_commonName, buf, sizeof(buf)) <= 0)
+    X509_NAME_oneline((X509_NAME *)name, buf, sizeof(buf));
+  pqcCopyPrintable(c->subject, sizeof(c->subject), buf);
+
+  snprintf(c->key_name, sizeof(c->key_name), "unknown");
+  if (key != NULL) {
+    const char *type = EVP_PKEY_get0_type_name(key);
+    c->key_bits = EVP_PKEY_bits(key);
+    if (EVP_PKEY_is_a(key, "RSA") || EVP_PKEY_is_a(key, "RSA-PSS")) {
+      c->key_type = PQC_KEY_RSA;
+      snprintf(c->key_name, sizeof(c->key_name), "RSA %d", c->key_bits);
+    } else if (EVP_PKEY_is_a(key, "EC")) {
+      char group[64] = {0};
+      const char *nist = NULL;
+      c->key_type = PQC_KEY_EC;
+      if (EVP_PKEY_get_group_name(key, group, sizeof(group), NULL))
+        nist = EC_curve_nid2nist(OBJ_txt2nid(group));
+      c->is_p256 = nist && strcmp(nist, "P-256") == 0;
+      c->is_nist_curve = c->is_p256 || (nist && (strcmp(nist, "P-384") == 0 || strcmp(nist, "P-521") == 0));
+      snprintf(c->key_name, sizeof(c->key_name), "EC %s", nist ? nist : group);
+    } else if (type != NULL) {
+      snprintf(c->key_name, sizeof(c->key_name), "%s", type);
+      if (strncmp(type, "ML-DSA-", 7) == 0) {
+        c->key_type = PQC_KEY_MLDSA;
+        c->key_bits = atoi(type + 7);
+      } else if (strncmp(type, "SLH-DSA-", 8) == 0)
+        c->key_type = PQC_KEY_SLHDSA;
+      else if (strncasecmp(type, "ED", 2) == 0)
+        c->key_type = PQC_KEY_EDDSA;
+    }
+  }
+
+  const char *sig = OBJ_nid2ln(X509_get_signature_nid(x));
+  pqcCopyPrintable(c->sig_name, sizeof(c->sig_name), sig ? sig : "unknown");
+  c->sig_is_pq = strncmp(c->sig_name, "ML-DSA-", 7) == 0 || strncmp(c->sig_name, "SLH-DSA-", 8) == 0;
+  if (X509_get_signature_info(x, &md_nid, &pk_nid, NULL, NULL) && md_nid != NID_undef) {
+    const EVP_MD *md = EVP_get_digestbynid(md_nid);
+    c->sig_hash_bits = md ? EVP_MD_get_size(md) * 8 : 0;
+  }
+
+  c->self_signed = X509_self_signed(x, 0) == 1;
+  c->usage_ok = pqcUsageFollowsCNSA(x, is_leaf);
+  c->eku_ok = X509_get_ext_by_NID(x, NID_ext_key_usage, -1) >= 0 && !(X509_get_extended_key_usage(x) & XKU_ANYEKU);
+  c->has_revocation = pqcHasRevocation(x);
+  if (ASN1_TIME_to_tm(X509_get0_notAfter(x), &tm)) {
+    ASN1_TIME *epoch = ASN1_TIME_set(NULL, 0);
+    int days = 0, secs = 0;
+    if (epoch && ASN1_TIME_diff(&days, &secs, epoch, X509_get0_notAfter(x)))
+      c->not_after = (time_t)days * 86400 + secs;
+    ASN1_TIME_free(epoch);
+  }
+}
+
+/* What a client offers, in order of preference. */
+struct pqc_offer {
+  const char *label;
+  const char *sigalgs;
+  const char *groups;       /* NULL for the defaults. */
+  const char *ciphers;      /* TLSv1.2 and earlier; NULL for everything. */
+  const char *ciphersuites; /* TLSv1.3; NULL for the defaults. */
+  int version;              /* The only version to offer, or 0 for any. */
+};
+
+/* Waits briefly for session tickets, and returns true if one allows early data. */
+static int pqcOffersEarlyData(SSL *ssl, int s) {
+  char c;
+  SSL_clear_mode(ssl, SSL_MODE_AUTO_RETRY); /* Return after each ticket instead of waiting for application data. */
+  for (int i = 0; i < 4; i++) {
+    struct timeval wait = {1, 0};
+    fd_set fds;
+    FD_ZERO(&fds);
+    FD_SET(s, &fds);
+    if (!SSL_has_pending(ssl) && select(s + 1, &fds, NULL, NULL, &wait) <= 0)
+      break;
+    int ret = SSL_read(ssl, &c, 1);
+    if (SSL_SESSION_get_max_early_data(SSL_get0_session(ssl)) > 0)
+      return true;
+    if (ret > 0 || SSL_get_error(ssl, ret) != SSL_ERROR_WANT_READ)
+      break;
+  }
+  return false;
+}
+
+/* Records what was negotiated. */
+static void pqcDescribeSession(SSL *ssl, struct pqc_session *session) {
+  static const uint16_t known[] = {
+    GROUP_SECP256R1, GROUP_SECP384R1, GROUP_SECP521R1, GROUP_X25519, GROUP_X448, GROUP_FFDHE2048, GROUP_FFDHE3072, GROUP_FFDHE4096,
+    GROUP_MLKEM512, GROUP_MLKEM768, GROUP_MLKEM1024, GROUP_SECP256R1MLKEM768, GROUP_X25519MLKEM768, GROUP_SECP384R1MLKEM1024};
+  const SSL_CIPHER *cipher = SSL_get_current_cipher(ssl);
+  EVP_PKEY *tmp = NULL;
+  char name[64] = {0};
+  int nid = NID_undef;
+
+  if (cipher == NULL) /* The handshake stopped early, for example because a client certificate is required. */
+    cipher = SSL_get_pending_cipher(ssl);
+  session->cipher = cipher ? SSL_CIPHER_get_protocol_id(cipher) : 0;
+
+  if (SSL_version(ssl) == TLS1_3_VERSION) {
+    const char *group = SSL_get0_group_name(ssl);
+    for (size_t i = 0; group != NULL && i < sizeof(known) / sizeof(known[0]); i++)
+      if (strcasecmp(group, pqc_group_name(known[i])) == 0)
+        session->group = known[i];
+  } else if (SSL_get_peer_tmp_key(ssl, &tmp)) {
+    if (EVP_PKEY_is_a(tmp, "DH"))
+      session->dh_bits = EVP_PKEY_bits(tmp);
+    else if (EVP_PKEY_is_a(tmp, "X25519"))
+      session->group = GROUP_X25519;
+    else if (EVP_PKEY_is_a(tmp, "EC") && EVP_PKEY_get_group_name(tmp, name, sizeof(name), NULL)) {
+      int curve = OBJ_txt2nid(name);
+      session->group = curve == NID_secp384r1 ? GROUP_SECP384R1 : curve == NID_X9_62_prime256v1 ? GROUP_SECP256R1 : 0;
+    }
+    EVP_PKEY_free(tmp);
+  }
+
+  if (SSL_get_peer_signature_nid(ssl, &nid) && nid != NID_undef) {
+    const EVP_MD *md = EVP_get_digestbynid(nid);
+    session->sig_hash_bits = md ? EVP_MD_get_size(md) * 8 : 0;
+  }
+}
+
+/* Completes a handshake with the given offer, and records the certificate chain that such a client gets unless its leaf was already recorded.  If 'session' is set, also records what the server chose. */
+static void pqcFetchChain(struct sslCheckOptions *options, const struct pqc_offer *offer, struct pqc_facts *facts, X509 **leaves, struct pqc_session *session) {
+  SSL_CTX *ctx = NULL, *saved_ctx = options->ctx;
+  SSL *ssl = NULL;
+  int s = 0, index = 0;
+
+  ctx = new_CTX(TLS_client_method());
+  if (ctx == NULL || !SSL_CTX_set1_sigalgs_list(ctx, offer->sigalgs) || !SSL_CTX_set_cipher_list(ctx, offer->ciphers ? offer->ciphers : CIPHERSUITE_LIST_ALL) ||
+      (offer->groups && !SSL_CTX_set1_groups_list(ctx, offer->groups)) || (offer->ciphersuites && !SSL_CTX_set_ciphersuites(ctx, offer->ciphersuites)) ||
+      (offer->version && (!SSL_CTX_set_min_proto_version(ctx, offer->version) || !SSL_CTX_set_max_proto_version(ctx, offer->version))))
+    goto done;
+
+  /* The local trust store supplies the root, which servers normally don't send. */
+  SSL_CTX_set_default_verify_paths(ctx);
+
+  /* loadCerts() works on options->ctx. */
+  options->ctx = ctx;
+  if (((options->clientCertsFile != 0) || (options->privateKeyFile != 0)) && !loadCerts(options))
+    goto done;
+
+  s = tcpConnect(options);
+  if (s == 0)
+    goto done;
+
+  ssl = new_SSL(ctx);
+  if (ssl == NULL)
+    goto done;
+  SSL_set_fd(ssl, s);
+  SSL_set_tlsext_host_name(ssl, options->sniname);
+  SSL_set_options(ssl, SSL_OP_LEGACY_SERVER_CONNECT);
+  int connected = SSL_connect(ssl) == 1; /* If a client certificate is required this can fail, but by then we have the chain. */
+
+  X509 *leaf = SSL_get0_peer_certificate(ssl);
+  if (leaf == NULL)
+    goto done;
+  while (index < facts->n_chains && X509_cmp(leaf, leaves[index]) != 0)
+    index++;
+
+  if (index == facts->n_chains) {
+    if (index >= PQC_MAX_CHAINS)
+      goto done;
+    struct pqc_chain *chain = &facts->chains[index];
+    STACK_OF(X509) *certs = SSL_get0_verified_chain(ssl);
+    chain->trusted = SSL_get_verify_result(ssl) == X509_V_OK && certs != NULL;
+    if (!chain->trusted)
+      certs = SSL_get_peer_cert_chain(ssl);
+
+    chain->label = offer->label;
+    for (int i = 0; i < sk_X509_num(certs) && i < PQC_MAX_CERTS; i++)
+      pqcDescribeCert(sk_X509_value(certs, i), &chain->certs[chain->n_certs++], i == 0);
+    if (chain->n_certs == 0 || !X509_up_ref(leaf))
+      goto done;
+    leaves[facts->n_chains++] = leaf;
+  }
+
+  if (session != NULL) {
+    session->connected = true;
+    session->chain = index;
+    pqcDescribeSession(ssl, session);
+    session->no_ems = connected && SSL_version(ssl) == TLS1_2_VERSION && SSL_get_extms_support(ssl) == 0;
+    if (connected && SSL_version(ssl) == TLS1_3_VERSION && !facts->early_data)
+      facts->early_data = pqcOffersEarlyData(ssl, s);
+  }
+
+ done:
+  ERR_clear_error();
+  FREE_SSL(ssl);
+  if (s != 0)
+    close(s);
+  FREE_CTX(ctx);
+  options->ctx = saved_ctx;
+}
+
+/* Asks for the HTTP headers of the front page, to find out which software or service has to be changed. */
+static void pqcReadSoftware(struct sslCheckOptions *options, struct pqc_software *software) {
+  static const unsigned char alpn[] = "\x08http/1.1";
+  const unsigned char *chosen = NULL;
+  unsigned int chosen_len = 0;
+  char buf[8192], request[640];
+  size_t used = 0;
+  SSL *ssl = NULL;
+  int s = 0;
+  SSL_CTX *ctx = new_CTX(TLS_client_method());
+
+  if (ctx == NULL || SSL_CTX_set_alpn_protos(ctx, alpn, sizeof(alpn) - 1) != 0)
+    goto done;
+  s = tcpConnect(options);
+  if (s == 0 || (ssl = new_SSL(ctx)) == NULL)
+    goto done;
+  SSL_set_fd(ssl, s);
+  SSL_set_tlsext_host_name(ssl, options->sniname);
+  if (SSL_connect(ssl) != 1)
+    goto done;
+
+  /* Don't send HTTP to something that never said it speaks it. */
+  SSL_get0_alpn_selected(ssl, &chosen, &chosen_len);
+  if (chosen_len == 0 && options->port != 443)
+    goto done;
+
+  int len = snprintf(request, sizeof(request), "HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: sslscan\r\nConnection: close\r\n\r\n", options->sniname);
+  if (len >= (int)sizeof(request) || SSL_write(ssl, request, len) <= 0)
+    goto done;
+  while (used < sizeof(buf) - 1) {
+    int n = SSL_read(ssl, buf + used, (int)(sizeof(buf) - 1 - used));
+    if (n <= 0)
+      break;
+    used += n;
+    buf[used] = '\0';
+    if (strstr(buf, "\r\n\r\n"))
+      break;
+  }
+  buf[used] = '\0';
+  pqc_parse_http_headers(buf, software);
+
+ done:
+  ERR_clear_error();
+  FREE_SSL(ssl);
+  if (s != 0)
+    close(s);
+  FREE_CTX(ctx);
+}
+
+/* Repeats the browser's offer on the other addresses of the name, since they can be different servers. */
+static void pqcCheckAddresses(struct sslCheckOptions *options, const struct pqc_hello *browser, int main_answered, struct pqc_facts *facts) {
+  struct addrinfo hints = {0}, *found = NULL;
+  const struct sockaddr_in saved4 = options->serverAddress;
+  const struct sockaddr_in6 saved6 = options->serverAddress6;
+  const int saved_timeout = options->connect_timeout;
+  const short saved_type = options->h_addrtype;
+  char saved_ip[sizeof(options->addrstr)], error[BUFFERSIZE];
+  memcpy(saved_ip, options->addrstr, sizeof(saved_ip));
+
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_family = options->ipv4 && options->ipv6 ? AF_UNSPEC : options->ipv4 ? AF_INET : AF_INET6;
+  if (getaddrinfo(options->host, NULL, &hints, &found) != 0)
+    return;
+
+  snprintf(facts->addresses[0].ip, sizeof(facts->addresses[0].ip), "%s", options->addrstr);
+  facts->addresses[0].answered = main_answered;
+  facts->addresses[0].group = facts->browser_group;
+  facts->n_addresses = 1;
+  if (options->connect_timeout > 5)
+    options->connect_timeout = 5;
+
+  for (struct addrinfo *ai = found; ai != NULL && facts->n_addresses < PQC_MAX_ADDRESSES; ai = ai->ai_next) {
+    struct pqc_address *a = &facts->addresses[facts->n_addresses];
+    struct pqc_server_hello sh;
+    struct pqc_tally tally = {0, 0};
+    int known = false;
+
+    if (ai->ai_family == AF_INET) {
+      memcpy(&options->serverAddress, ai->ai_addr, sizeof(options->serverAddress));
+      options->serverAddress.sin_port = htons(options->port);
+      inet_ntop(AF_INET, &options->serverAddress.sin_addr, options->addrstr, sizeof(options->addrstr));
+    } else if (ai->ai_family == AF_INET6) {
+      memcpy(&options->serverAddress6, ai->ai_addr, sizeof(options->serverAddress6));
+      options->serverAddress6.sin6_port = htons(options->port);
+      inet_ntop(AF_INET6, &options->serverAddress6.sin6_addr, options->addrstr, sizeof(options->addrstr));
+    } else
+      continue;
+    options->h_addrtype = ai->ai_family;
+
+    for (int i = 0; i < facts->n_addresses; i++)
+      known |= strcmp(facts->addresses[i].ip, options->addrstr) == 0;
+    if (known)
+      continue;
+
+    snprintf(a->ip, sizeof(a->ip), "%s", options->addrstr);
+    facts->n_addresses++;
+
+    /* Connect without tcpConnect() first: it reports an error if this machine has no IPv6, for example. */
+    int s = socket(ai->ai_family, SOCK_STREAM, 0);
+    int reachable = s >= 0 && tcpConnectSocket(s, options, error, sizeof(error)) >= 0;
+    if (s >= 0)
+      close(s);
+    if (reachable && pqcProbe(options, browser, &tally, &sh)) {
+      a->answered = true;
+      a->group = sh.is_tls13 ? sh.group : 0;
+    }
+  }
+  if (facts->n_addresses == 1)
+    facts->n_addresses = 0;
+
+  freeaddrinfo(found);
+  options->serverAddress = saved4;
+  options->serverAddress6 = saved6;
+  options->connect_timeout = saved_timeout;
+  options->h_addrtype = saved_type;
+  memcpy(options->addrstr, saved_ip, sizeof(saved_ip));
+}
+
+/* Writes text to the XML output with the special characters escaped. */
+static void pqcXmlText(FILE *f, const char *s) {
+  for (; *s; s++)
+    switch (*s) {
+      case '&': fputs("&amp;", f); break;
+      case '<': fputs("&lt;", f); break;
+      case '>': fputs("&gt;", f); break;
+      case '"': fputs("&quot;", f); break;
+      default: fputc(*s, f);
+    }
+}
+
+static void pqcPrintProfile(struct sslCheckOptions *options, const char *id, const char *name, const struct pqc_profile *p) {
+  const char *color = p->result == PQC_YES ? COL_GREEN : COL_YELLOW;
+  printf("  %-44s %s%s%s%s%s\n", name, color, pqc_result_id(p->result), RESET, !p->missing[0] ? "" : p->result == PQC_NO ? " - needs: " : " - ", p->missing);
+  if (options->xmlOutput) {
+    fprintf(options->xmlOutput, "   <profile id=\"%s\" met=\"%s\" missing=\"", id, pqc_result_id(p->result));
+    pqcXmlText(options->xmlOutput, p->missing);
+    fprintf(options->xmlOutput, "\" />\n");
+  }
+}
+
+static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_facts *facts, const struct pqc_report *report) {
+  printf("\n  %sPost-Quantum Readiness:%s\n", COL_BLUE, RESET);
+  printf_xml("  <pqc verdict=\"%s\" browser-group=\"%s\">\n", pqc_verdict_id(report->verdict), pqc_group_name(facts->browser_group));
+
+  printf("TLSv1.3 key exchange groups:\n");
+  for (int i = 0; i < facts->n_groups; i++) {
+    const struct pqc_group *g = pqc_group_lookup(facts->groups[i]);
+    static const char *kinds[] = {"classical", "hybrid post-quantum", "pure post-quantum", "obsolete draft"};
+    static const char *kind_ids[] = {"classical", "hybrid", "pure", "obsolete"};
+    const char *color = pqc_group_is_standard_pq(g->id) ? COL_GREEN : (g->kind == PQC_GROUP_OBSOLETE ? COL_RED : "");
+    printf("  %s%-26s%s %s\n", color, g->name, RESET, kinds[g->kind]);
+    printf_xml("   <pqc-group id=\"0x%04x\" name=\"%s\" kind=\"%s\" />\n", g->id, g->name, kind_ids[g->kind]);
+  }
+  if (facts->n_groups == 0)
+    printf("  none\n");
+
+  if (facts->n_addresses > 0)
+    printf("What a browser gets from each address:\n");
+  for (int i = 0; i < facts->n_addresses; i++) {
+    const struct pqc_address *a = &facts->addresses[i];
+    const char *got = !a->answered ? "no answer" : a->group ? pqc_group_name(a->group) : "no TLSv1.3";
+    printf("  %-40s %s%s%s\n", a->ip, pqc_group_is_standard_pq(a->group) ? COL_GREEN : "", got, RESET);
+    printf_xml("   <pqc-address ip=\"%s\" answered=\"%d\" group=\"%s\" />\n", a->ip, a->answered, pqc_group_name(a->group));
+  }
+
+  if (facts->software.server[0]) {
+    printf("Server header: %s\n", facts->software.server);
+    if (options->xmlOutput) {
+      fprintf(options->xmlOutput, "   <pqc-software server=\"");
+      pqcXmlText(options->xmlOutput, facts->software.server);
+      fprintf(options->xmlOutput, "\" />\n");
+    }
+  }
+
+  for (int c = 0; c < facts->n_chains; c++) {
+    const struct pqc_chain *chain = &facts->chains[c];
+    printf("Certificate chain (%s%s):\n", chain->label, chain->trusted ? "" : "; not trusted by the local store, shown as served");
+    printf_xml("   <pqc-chain client=\"%s\" trusted=\"%d\">\n", chain->label, chain->trusted);
+    for (int i = 0; i < chain->n_certs; i++) {
+      const struct pqc_cert *cert = &chain->certs[i];
+      const char *color = (i > 0 && cert->is_p256) ? COL_RED : "";
+      printf("  %d %s%-12s%s signed with %-26s %s\n", i, color, cert->key_name, RESET, cert->sig_name, cert->subject);
+      if (options->xmlOutput) {
+        fprintf(options->xmlOutput, "    <pqc-cert depth=\"%d\" key=\"%s\" signature=\"%s\" subject=\"", i, cert->key_name, cert->sig_name);
+        pqcXmlText(options->xmlOutput, cert->subject);
+        fprintf(options->xmlOutput, "\" />\n");
+      }
+    }
+    printf_xml("   </pqc-chain>\n");
+  }
+
+  printf("\nFindings:\n");
+  for (int i = 0; i < report->n_findings; i++) {
+    const struct pqc_finding *f = &report->findings[i];
+    static const char *tags[] = {"PASS", "INFO", "WARN", "FAIL"};
+    const char *colors[] = {COL_GREEN, COL_BLUE, COL_YELLOW, COL_RED};
+    printf("  %s[%s]%s %s\n", colors[f->severity], tags[f->severity], RESET, f->text);
+    if (f->action) {
+      printf("         -> %s%s%s%s\n", f->action, f->source ? " [" : "", f->source ? f->source : "", f->source ? "]" : "");
+    }
+    if (options->xmlOutput) {
+      fprintf(options->xmlOutput, "   <finding id=\"%s\" severity=\"%s\" text=\"", f->id, pqc_severity_id(f->severity));
+      pqcXmlText(options->xmlOutput, f->text);
+      fprintf(options->xmlOutput, "\" action=\"");
+      pqcXmlText(options->xmlOutput, f->action ? f->action : "");
+      fprintf(options->xmlOutput, "\" source=\"");
+      pqcXmlText(options->xmlOutput, f->source ? f->source : "");
+      fprintf(options->xmlOutput, "\" />\n");
+    }
+  }
+
+  printf("\nMeets published guidance:\n");
+  pqcPrintProfile(options, "ncsc-pq-tls13", "NCSC post-quantum TLS key exchange", &report->ncsc);
+  pqcPrintProfile(options, "eu-acm-3.0", "EU, BSI and ANSSI hybrid key exchange", &report->eu_kex);
+  pqcPrintProfile(options, "asd-ism-2030", "Australia's ISM after 2030", &report->asd2030);
+  pqcPrintProfile(options, "nist-key-establishment", "NIST post-quantum key exchange (FIPS 203)", &report->nist_kex);
+  pqcPrintProfile(options, "nist-signatures", "NIST post-quantum signatures (FIPS 204/205)", &report->nist_sig);
+  pqcPrintProfile(options, "chrome-2027-03-15", "Chrome from 15 March 2027 (no P-256 CA)", &report->chrome2027);
+  pqcPrintProfile(options, "cnsa-1.0", "NSA CNSA 1.0 (interim, classical)", &report->cnsa1);
+  pqcPrintProfile(options, "cnsa-2.0", "NSA CNSA 2.0 (National Security Systems)", &report->cnsa2);
+
+  const char *color = report->verdict == PQC_NOT_READY ? COL_RED : (report->verdict == PQC_ACTION_REQUIRED || report->verdict == PQC_INCONCLUSIVE ? COL_YELLOW : COL_GREEN);
+  printf("\nVerdict: %s%s%s\n\n", color, pqc_verdict_text(report->verdict), RESET);
+  printf_xml("  </pqc>\n");
+}
+
+/* Assesses how ready the server is for post-quantum cryptography. */
+int testPQC(struct sslCheckOptions *options) {
+  static const uint16_t all_groups[] = {
+    GROUP_X25519MLKEM768, GROUP_SECP256R1MLKEM768, GROUP_SECP384R1MLKEM1024, GROUP_MLKEM512, GROUP_MLKEM768, GROUP_MLKEM1024,
+    GROUP_X25519KYBER768, GROUP_SECP256R1KYBER768, GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1, GROUP_SECP521R1,
+    GROUP_X448, GROUP_FFDHE2048, GROUP_FFDHE3072, GROUP_FFDHE4096};
+  /* What current browsers offer, in their order. */
+  static const uint16_t browser_groups[] = {GROUP_X25519MLKEM768, GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1};
+  static const uint16_t browser_shares[] = {GROUP_X25519MLKEM768, GROUP_X25519};
+  /* The same capabilities and more, but with post-quantum last, to see if the server has a preference of its own. */
+  static const uint16_t reversed_groups[] = {
+    GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1, GROUP_SECP256R1MLKEM768, GROUP_SECP384R1MLKEM1024, GROUP_MLKEM768, GROUP_MLKEM1024, GROUP_X25519MLKEM768};
+  static const uint16_t reversed_shares[] = {GROUP_X25519, GROUP_X25519MLKEM768};
+#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
+  struct pqc_facts *facts = calloc(1, sizeof(*facts));
+  struct pqc_report *report = calloc(1, sizeof(*report));
+  X509 *leaves[PQC_MAX_CHAINS] = {NULL};
+  struct pqc_server_hello sh;
+  bs *ciphers = NULL;
+
+  if (facts == NULL || report == NULL) {
+    fprintf(stderr, "Failed to allocate memory for the post-quantum assessment.\n");
+    exit(-1);
+  }
+
+  facts->now = time(NULL);
+  facts->ssl_legacy = options->ssl_legacy_supported;
+  facts->tls10 = options->tls10_supported;
+  facts->tls11 = options->tls11_supported;
+  facts->tls12 = options->tls12_supported;
+  facts->tls13 = options->tls13_supported;
+
+  /* The server has been reached before, so don't wait long if it now ignores connections. */
+  const int saved_timeout = options->connect_timeout;
+  if (options->connect_timeout > 10)
+    options->connect_timeout = 10;
+
+  struct pqc_tally tally = {0, 0};
+  bs *tls13_ciphers = makeCiphersuiteListTLS13All(), *browser_ciphers = NULL;
+
+  /* Browsers offer TLSv1.2 as well, and their first message no longer fits in one packet. */
+  bs_new(&browser_ciphers);
+  static const uint16_t browser_suites[] = {0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035};
+  for (int i = 0; i < COUNT(browser_suites); i++)
+    bs_append_ushort(browser_ciphers, browser_suites[i]);
+  const struct pqc_hello browser = {browser_groups, browser_shares, COUNT(browser_groups), COUNT(browser_shares), browser_ciphers, true, true, 1600};
+  const struct pqc_hello without_pq = {browser_groups + 1, browser_shares + 1, COUNT(browser_groups) - 1, COUNT(browser_shares) - 1, browser_ciphers, true, true, 0};
+
+  struct pqc_tally browser_tally = {0, 0};
+  int browser_answered = pqcProbe(options, &browser, &browser_tally, &sh);
+  if (browser_answered && sh.is_tls13) {
+    facts->browser_group = sh.group;
+    facts->tls13 = true; /* In case the earlier version test was dropped. */
+  } else if (!browser_answered && pqcProbe(options, &without_pq, &tally, &sh)) {
+    facts->tls13 |= sh.is_tls13;
+    /* Try once more, so that a passing problem isn't reported. */
+    browser_answered = pqcProbe(options, &browser, &browser_tally, &sh);
+    if (browser_answered && sh.is_tls13)
+      facts->browser_group = sh.group;
+    facts->browser_offer_fails = !browser_answered;
+  } else if (!browser_answered) {
+    tally.silent += browser_tally.silent;
+    tally.closed += browser_tally.closed;
+  }
+
+  if (facts->tls13) {
+    for (int i = 0; i < COUNT(all_groups); i++) {
+      const struct pqc_hello one = {&all_groups[i], &all_groups[i], 1, 1, tls13_ciphers, false, true, 0};
+      if ((pqcProbe(options, &one, &tally, &sh) && !sh.is_hrr) || all_groups[i] == facts->browser_group)
+        facts->groups[facts->n_groups++] = all_groups[i];
+    }
+
+    const struct pqc_hello reversed = {reversed_groups, reversed_shares, COUNT(reversed_groups), COUNT(reversed_shares), tls13_ciphers, false, true, 0};
+    if (pqcProbe(options, &reversed, &tally, &sh))
+      facts->reversed_group = sh.group;
+
+    /* Use a group the server is known to accept, so that only the cipher suite is being tested. */
+    if (facts->n_groups > 0) {
+      bs_new(&ciphers);
+      bs_append_ushort(ciphers, 0x1303); /* TLS_CHACHA20_POLY1305_SHA256 */
+      const struct pqc_hello chacha = {facts->groups, facts->groups, 1, 1, ciphers, false, true, 0};
+      facts->chacha20 = pqcProbe(options, &chacha, &tally, &sh) && sh.cipher == 0x1303;
+      bs_free(&ciphers);
+    }
+  }
+
+  if (facts->tls10 || facts->tls11 || facts->tls12) {
+    static const char *const broken[] = {"_NULL_", "EXPORT", "RC4", "DES"}, *const rsa[] = {"TLS_RSA_WITH_AES"}, *const dhe[] = {"TLS_DHE_RSA_WITH_AES", "TLS_DHE_RSA_WITH_CHACHA20"};
+    /* A server needs a group it knows to choose an ECDHE suite. */
+    struct pqc_hello old = {browser_groups + 1, NULL, COUNT(browser_groups) - 1, 0, NULL, true, false, 0};
+    old.ciphers = ciphers = pqcCiphersNamed(broken, COUNT(broken));
+    if (pqcProbe(options, &old, &tally, &sh))
+      for (size_t i = 0; i < sizeof(missing_ciphersuites) / sizeof(missing_ciphersuites[0]); i++)
+        if (missing_ciphersuites[i].id == sh.cipher)
+          facts->weak_cipher = missing_ciphersuites[i].protocol_name;
+    bs_free(&ciphers);
+    if (facts->tls12) {
+      old.ciphers = ciphers = pqcCiphersNamed(rsa, COUNT(rsa));
+      facts->rsa_transport = pqcProbe(options, &old, &tally, &sh);
+      bs_free(&ciphers);
+      old.ciphers = ciphers = pqcCiphersNamed(dhe, COUNT(dhe));
+      facts->dhe = pqcProbe(options, &old, &tally, &sh);
+      bs_free(&ciphers);
+    }
+  }
+
+  /* Some servers refuse by closing the connection.  If the server still talks to an ordinary client, that is what happened. */
+  facts->unanswered = tally.silent;
+  if (tally.closed > 0) {
+    struct pqc_tally last = {0, 0};
+    if (!pqcProbe(options, browser_answered ? &browser : &without_pq, &last, &sh) && last.closed + last.silent > 0)
+      facts->unanswered += tally.closed;
+  }
+
+  pqcCheckAddresses(options, &browser, browser_answered, facts);
+  if (!options->rdp && !options->starttls_ftp && !options->starttls_imap && !options->starttls_irc && !options->starttls_ldap && !options->starttls_pop3 &&
+      !options->starttls_smtp && !options->starttls_mysql && !options->starttls_xmpp && !options->starttls_psql)
+    pqcReadSoftware(options, &facts->software);
+  bs_free(&tls13_ciphers);
+  bs_free(&browser_ciphers);
+
+  /* Servers can hold several certificates and choose by the client's signature algorithms. */
+#define SIGALGS_CNSA1 "ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384"
+#define SIGALGS_OTHER "ecdsa_secp521r1_sha512:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256"
+  static const struct pqc_offer offers[] = {
+    {.label = "browsers", .sigalgs = "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha512"},
+    {.label = "ML-DSA clients", .sigalgs = "mldsa87:mldsa65:mldsa44"},
+    {.label = "ECDSA-only clients", .sigalgs = "ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512"},
+    {.label = "RSA-only clients", .sigalgs = "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512"}};
+  for (int i = 0; i < COUNT(offers); i++)
+    pqcFetchChain(options, &offers[i], facts, leaves, NULL);
+
+  /* CNSA algorithms have to be chosen when a client prefers them, not just be available, so offer them first with others behind them. */
+  static const struct pqc_offer cnsa1_tls13 = {
+    "CNSA 1.0 clients", SIGALGS_CNSA1 ":" SIGALGS_OTHER, "P-384:ffdhe3072:ffdhe4096:X25519:P-256", NULL,
+    "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256", TLS1_3_VERSION};
+  static const struct pqc_offer cnsa1_tls12 = {
+    "CNSA 1.0 clients", SIGALGS_CNSA1 ":" SIGALGS_OTHER, "P-384:ffdhe3072:ffdhe4096:X25519:P-256",
+    "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:DHE-RSA-AES256-GCM-SHA384:AES256-GCM-SHA384:ALL", NULL, TLS1_2_VERSION};
+  static const struct pqc_offer cnsa2 = {
+    "CNSA 2.0 clients", "mldsa87:mldsa65:mldsa44:" SIGALGS_CNSA1 ":" SIGALGS_OTHER, "MLKEM1024:SecP384r1MLKEM1024:X25519MLKEM768:P-384:X25519:P-256", NULL,
+    "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256", TLS1_3_VERSION};
+  if (facts->tls13) {
+    pqcFetchChain(options, &cnsa2, facts, leaves, &facts->cnsa2);
+    pqcFetchChain(options, &cnsa1_tls13, facts, leaves, &facts->cnsa1_tls13);
+  }
+  static const struct pqc_offer p256_tls12 = {
+    "TLSv1.2 clients", SIGALGS_CNSA1 ":" SIGALGS_OTHER, "P-256:X25519:P-384", "ECDHE+AESGCM:ECDHE", NULL, TLS1_2_VERSION};
+  if (facts->tls12) {
+    pqcFetchChain(options, &cnsa1_tls12, facts, leaves, &facts->cnsa1_tls12);
+    pqcFetchChain(options, &p256_tls12, facts, leaves, &facts->p256_tls12);
+  }
+
+  options->connect_timeout = saved_timeout;
+  pqc_assess(facts, report);
+  pqcPrintReport(options, facts, report);
+
+  for (int i = 0; i < PQC_MAX_CHAINS; i++)
+    X509_free(leaves[i]);
+  FREE(facts);
+  FREE(report);
+  return true;
 }
 
 /* MinGW doesn't have a memmem() implementation. */

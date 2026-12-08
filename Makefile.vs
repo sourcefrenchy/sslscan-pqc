@@ -6,10 +6,13 @@ all: sslscan.exe
 sslscan.obj: sslscan.c
 	cl.exe $(CFLAGS) /I $(OPENSSL_PATH)/include /c sslscan.c
 
-sslscan.exe: sslscan.obj
-	link.exe $(LFLAGS) /out:sslscan.exe sslscan.obj $(OPENSSL_PATH)/out32/libeay32.lib $(OPENSSL_PATH)/out32/ssleay32.lib advapi32.lib gdi32.lib user32.lib ws2_32.lib
+pqc.obj: pqc.c
+	cl.exe $(CFLAGS) /c pqc.c
+
+sslscan.exe: sslscan.obj pqc.obj
+	link.exe $(LFLAGS) /out:sslscan.exe sslscan.obj pqc.obj $(OPENSSL_PATH)/out32/libeay32.lib $(OPENSSL_PATH)/out32/ssleay32.lib advapi32.lib gdi32.lib user32.lib ws2_32.lib
 
 clean:
-	del sslscan.obj sslscan.exe
+	del sslscan.obj pqc.obj sslscan.exe
 
 rebuild: clean all

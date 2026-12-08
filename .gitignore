@@ -24,3 +24,7 @@ zlib_mingw/
 *.zip
 *.sig
 *.xml
+
+# unit tests
+tests/test_pqc
+tests/*.dSYM/

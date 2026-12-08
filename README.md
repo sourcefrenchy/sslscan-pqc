@@ -1,6 +1,55 @@
-# README
+# sslscan-pqc
 
-[![ci](https://github.com/rbsec/sslscan/actions/workflows/ci.yml/badge.svg)](https://github.com/rbsec/sslscan/actions/workflows/ci.yml)
+**A fork of [rbsec/sslscan](https://github.com/rbsec/sslscan) that adds post-quantum readiness checks.** The aim is only to extend sslscan in that direction and offer useful parts back. Everything else is the work of rbsec and the sslscan contributors, under the same licence.
+
+| | |
+|---|---|
+| Forked on | 8 December 2026 |
+| Forked from | `master` at [`27a1663`](https://github.com/rbsec/sslscan/commit/27a166306f0b0a4fd6a1038df4e715b590782795) (4 December 2026), two commits after release 2.2.4 |
+| Branches | `pqc`: this work. `tls13-pq-detection`: one small fix, kept separate for upstream. `master`: follows upstream, unchanged |
+
+## Why now
+
+- **The standards are ready.** NIST published ML-KEM, ML-DSA and SLH-DSA in August 2024. In October 2026 its final transition plan, [IR 8547](https://csrc.nist.gov/pubs/ir/8547/final), set the dates: RSA and elliptic curves are deprecated after 2030 and disallowed after 2035.
+- **NSA said to move immediately.** On 2 December 2026 it [told National Security Systems to speed up](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/), citing undisclosed findings by AI companies as well as quantum computing, and published [a list of actions](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF). A [joint US government statement](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities) adds that the findings are not an immediate and widespread threat.
+- **Industry backed it the same day.** Amazon, Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI and Oracle published a [joint statement](https://www.anthropic.com/news/joint-statement-post-quantum-cryptography) supporting a move to the NIST standards as soon as possible.
+
+Traffic recorded today can be decrypted later, so key exchange comes first. This fork answers two questions about a server: is it ready, and what should be fixed next? [The status report](docs/pqc-status-2026-12-08.md) has the details and sources. This project is independent and not endorsed by any of these organisations.
+
+## Using it
+
+    ./sslscan --pqc example.com
+    ./sslscan --pqc --targets=hosts.txt --xml=results.xml
+
+`--pqc` runs this assessment instead of the normal scan. A normal scan only gains the fixes listed in the Changelog. It looks at what the server negotiates with a current browser, which post-quantum groups it accepts, and at the key of every certificate in each chain it can serve, including the root from the local trust store. It then gives one of five verdicts:
+
+| Verdict (XML value) | Meaning |
+|---|---|
+| `not-ready` | No standard post-quantum key exchange. Traffic recorded today could be decrypted later. |
+| `action-required` | Post-quantum key exchange works, but there is at least one FAIL finding, such as a P-256 CA key. |
+| `key-exchange-ready` | Nothing urgent is left. Certificates are still classical, as on every public site today. |
+| `post-quantum` | Key exchange and a full certificate chain are post-quantum. |
+| `inconclusive` | The server stopped answering (scan again with `--sleep=500`) or refused every connection, so nothing can be said about its key exchange. |
+
+It also reports separately on published guidance: NCSC's post-quantum TLS profiles, hybrid key exchange as wanted by the EU, Germany's BSI and France's ANSSI, what Australia's ISM will still approve after 2030, NIST's approved post-quantum key establishment and signatures, Chrome's 15 March 2027 P-256 CA change, and NSA's CNSA 1.0 and CNSA 2.0. They differ: `X25519MLKEM768` meets NCSC's and NIST's, for example, but not CNSA 2.0, which needs pure ML-KEM-1024 and ML-DSA-87. The NIST results are about algorithms only; a scan can't tell whether the server uses a FIPS 140 validated module.
+
+For CNSA, the scanner connects as a CNSA client would, with CNSA algorithms first and others after them, and judges what the server picks. Having the right algorithms enabled is not enough: OpenSSL's default group order, for example, picks X25519 even when the client prefers P-384. `docs/pqc-status-2026-12-08.md` lists which NSA and NIST rules are checked and which can't be.
+
+It also checks:
+
+* whether the server can be reached at all with the large first message that browsers now send;
+* up to 8 addresses of the name, since they can be different servers;
+* P-384 key exchange and Extended Master Secret on TLSv1.2;
+* broken ciphers, RSA and DHE key exchange on TLSv1.2, and certificates with SHA-1 or short RSA keys;
+* the HTTP `Server` header and a few CDN headers, to show where a change has to be made. This sends one `HEAD /` request, only on port 443 or if the server says it speaks HTTP.
+
+A scan makes about 40 connections, more if the server doesn't answer or the name has several addresses.
+
+Limits: only TLS over TCP is checked (not QUIC, SSH, IPsec or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle.
+
+The policy is in `pqc.c`. `make check` runs its tests, using `python3` and the `openssl` (3.5 or later) command named by `OPENSSL`.
+
+# Original README
 
 This is a fork of ioerror's version of sslscan (the original readme of which is included below) by rbsec (robin@rbsec.net).
 
@@ -104,6 +153,10 @@ Note that sslscan was originally written for Linux, and has not been extensively
 Pre-build cross-compiled Windows binaries are available on the [GitHub Releases Page](https://github.com/rbsec/sslscan/releases).
 
 ## Building on macOS (formerly named OS X)
+To build against OpenSSL 3.5 or later from MacPorts:
+
+    CPPFLAGS=-I/opt/local/include LDFLAGS=-L/opt/local/lib make
+
 There is experimental support for statically building on macOS (formerly named OS X), however this should be considered unsupported. You may need to install any dependencies required to compile OpenSSL from source on macOS (formerly named OS X). Once you have, just run:
 
     make static
