@@ -5864,13 +5864,22 @@ int testSupportedGroups(struct sslCheckOptions *options) {
 
         bs_append_mlkem(1024, key_exchange);
 
-      } else if ((nid_type == NID_TYPE_X25519MLKEM768) || ((nid_type == NID_TYPE_X25519Kyber768Draft00))) {
+      } else if (nid_type == NID_TYPE_X25519MLKEM768) {
         /* Only defined for TLS v1.3. */
         if (tls_version != TLSv1_3)
           continue;
 
         bs_append_mlkem(768, key_exchange);
         bs_append_x25519_pubkey(key_exchange);
+
+      } else if (nid_type == NID_TYPE_X25519Kyber768Draft00) {
+        /* Only defined for TLS v1.3. */
+        if (tls_version != TLSv1_3)
+          continue;
+
+        /* Unlike X25519MLKEM768, the draft put the X25519 key first. */
+        bs_append_x25519_pubkey(key_exchange);
+        bs_append_mlkem(768, key_exchange);
 
       } else if ((nid_type == NID_TYPE_SECP256R1MLKEM768) || (nid_type == NID_TYPE_SECP384R1MLKEM1024)) {
         /* Only defined for TLS v1.3. */
