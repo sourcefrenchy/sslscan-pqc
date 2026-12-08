@@ -4000,6 +4000,7 @@ int main(int argc, char *argv[])
     int maxSize;
     int xmlArg;
     const char *jsonPath = NULL;
+    const char *unknownArg = NULL;
     int mode = mode_help;
     int msec;
     FILE *targetsFile;
@@ -4106,6 +4107,24 @@ int main(int argc, char *argv[])
 #endif
 
     // Get program parameters
+    // The host is expected last.  If there are options after it, move it there.
+    int hostArg = 0, hostArgs = 0;
+    for (argLoop = 1; argLoop < argc; argLoop++)
+    {
+        if (argv[argLoop][0] != '-')
+        {
+            hostArg = argLoop;
+            hostArgs++;
+        }
+    }
+    if (hostArgs == 1)
+    {
+        char *host = argv[hostArg];
+        for (argLoop = hostArg; argLoop + 1 < argc; argLoop++)
+            argv[argLoop] = argv[argLoop + 1];
+        argv[argc - 1] = host;
+    }
+
     for (argLoop = 1; argLoop < argc; argLoop++)
     {
         // Help
@@ -4454,9 +4473,21 @@ int main(int argc, char *argv[])
 
         // Not too sure what the user is doing...
         else
+        {
             mode = mode_help;
+            unknownArg = argv[argLoop];
+        }
     }
 
+    // Help on STDOUT is no use to a program that expects JSON.
+    if (jsonPath != NULL && (mode == mode_help || unknownArg != NULL))
+    {
+        if (unknownArg != NULL)
+            printf_error("Unexpected argument %s. See %s --help.", unknownArg, argv[0]);
+        else
+            printf_error("No host given. See %s --help.", argv[0]);
+        exit(1);
+    }
     if (jsonPath != NULL && xmlArg > 0 && strcmp(jsonPath, argv[xmlArg] + 6) == 0 && mode != mode_help)
     {
         printf_error("--json and --xml can't both write to %s.", strcmp(jsonPath, "-") == 0 ? "STDOUT" : jsonPath);

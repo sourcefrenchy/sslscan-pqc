@@ -199,7 +199,16 @@ class JsonTest(unittest.TestCase):
         doc = parse(self.sslscan("--json", "--targets=/no/such/file"))
         self.assertEqual((doc["results"], len(doc["errors"])), ([], 1))
 
+    def test_options_after_the_host(self):
+        host = f"localhost:{self.port}"
+        for args in (("--pqc", host, "--json"), (host, "--json", "--pqc")):
+            [r] = parse(self.sslscan(*args))["results"]
+            self.assertEqual((r["host"], r["port"]), ("localhost", self.port))
+            self.assertIn("pqc", r)
+
     def test_wrong_options(self):
+        for args in (("--json",), ("--json", "--no-such-option", "localhost"), ("--json", "localhost", "localhost")):
+            self.assertEqual(self.sslscan(*args, code=1), "")
         self.sslscan("--json", "--xml=-", "localhost", code=1)
         self.sslscan("--json=/no/such/directory/out.json", "localhost", code=1)
 

@@ -12,6 +12,7 @@ Changes: The following are a list of changes
 		 > Report lost connections and unreadable certificates as inconclusive, not as a failure (--pqc)
 		 > Add the post-quantum results to the XML output
 		 > Add JSON output for all scans (--json, --json=<file>)
+		 > Accept options after the host name
 		 > Fix error messages in the XML output for errors that did not happen
 		 > Fix --xml=- being mixed with other output when used with --show-certificate or --ocsp
 		 > Fix TLSv1.3 being reported as disabled on servers that only accept pure ML-KEM or SecP hybrid groups
