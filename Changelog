@@ -1,12 +1,20 @@
 Changelog
 =========
 
-Unreleased
+Version: 2.2.4-pqc1
+Date   : 08/12/2026
+Author : jmamblat <jmamblat@icloud.com>
 Changes: The following are a list of changes
+		 > Forked from rbsec/sslscan 2.2.4 (master at 27a1663) to add post-quantum checks
+		 > Add --pqc to assess post-quantum readiness: key exchange, certificate chains, and what to fix
+		 > Compare with guidance from NSA, NIST, NCSC, the EU, BSI, ANSSI, ASD and Chrome
+		 > Check P-384 key exchange and Extended Master Secret on TLSv1.2 (--pqc)
+		 > Report lost connections and unreadable certificates as inconclusive, not as a failure (--pqc)
+		 > Add the post-quantum results to the XML output
 		 > Fix TLSv1.3 being reported as disabled on servers that only accept pure ML-KEM or SecP hybrid groups
-		 > Assess post-quantum readiness (--pqc)
-		 > Detect ML-DSA signature algorithms and certificate keys
 		 > Fix X25519Kyber768Draft00 never being detected (wrong key share order)
+		 > Detect ML-DSA signature algorithms, and ML-DSA and SLH-DSA certificate keys
+		 > Add "make check" to run the post-quantum tests
 
 Version: 2.2.4
 Date   : 14/11/2026
