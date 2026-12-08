@@ -160,6 +160,10 @@ SSL_CTX *new_CTX(const SSL_METHOD *method) {
   SSL_CTX_set_security_level(ret, 0);
   SSL_CTX_set_security_callback(ret, security_callback_allow_all);
   SSL_CTX_set_quiet_shutdown(ret, 1);
+
+  /* OpenSSL doesn't offer every post-quantum group by default, so servers that only accept one of the others would look broken. */
+  if (!SSL_CTX_set1_groups_list(ret, "DEFAULT:?SecP256r1MLKEM768:?SecP384r1MLKEM1024:?MLKEM1024:?MLKEM768:?MLKEM512"))
+    ERR_clear_error();
   return ret;
 }
 
@@ -5345,8 +5349,8 @@ void tlsExtensionAddSupportedGroups(unsigned int tls_version, bs *tls_extensions
   if (tls_version == TLSv1_3) {
     bs_append_bytes(tls_extensions, (unsigned char []) {
       0x00, 0x0a, // Extension: supported_groups (10)
-      0x00, 0x1a, // Extension Length (26)
-      0x00, 0x18, // Supported Groups List Length (24)
+      0x00, 0x24, // Extension Length (36)
+      0x00, 0x22, // Supported Groups List Length (34)
       0x00, 0x17, // secp256r1
       0x00, 0x19, // secp521r1
       0x00, 0x18, // secp384r1
@@ -5359,7 +5363,12 @@ void tlsExtensionAddSupportedGroups(unsigned int tls_version, bs *tls_extensions
       0x01, 0x04, // FFDHE8192
       0x11, 0xec, // X25519MLKEM768
       0x63, 0x99, // X25519Kyber768Draft00
-    }, 30);
+      0x11, 0xeb, // SecP256r1MLKEM768
+      0x11, 0xed, // SecP384r1MLKEM1024
+      0x02, 0x02, // MLKEM1024
+      0x02, 0x01, // MLKEM768
+      0x02, 0x00, // MLKEM512
+    }, 40);
   } else {
     bs_append_bytes(tls_extensions, (unsigned char []) {
       0x00, 0x0a, // Extension: supported_groups (10)
