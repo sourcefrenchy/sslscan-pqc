@@ -1,5 +1,7 @@
 # sslscan-pqc
 
+[![ci](https://github.com/sourcefrenchy/sslscan-pqc/actions/workflows/ci.yml/badge.svg?branch=pqc)](https://github.com/sourcefrenchy/sslscan-pqc/actions/workflows/ci.yml)
+
 **A fork of [rbsec/sslscan](https://github.com/rbsec/sslscan) that adds post-quantum readiness checks.** The aim is only to extend sslscan in that direction and offer useful parts back. Everything else is the work of rbsec and the sslscan contributors, under the same licence.
 
 | | |
