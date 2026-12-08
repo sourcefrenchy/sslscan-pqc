@@ -11,6 +11,9 @@ Changes: The following are a list of changes
 		 > Check P-384 key exchange and Extended Master Secret on TLSv1.2 (--pqc)
 		 > Report lost connections and unreadable certificates as inconclusive, not as a failure (--pqc)
 		 > Add the post-quantum results to the XML output
+		 > Add JSON output for all scans (--json, --json=<file>)
+		 > Fix error messages in the XML output for errors that did not happen
+		 > Fix --xml=- being mixed with other output when used with --show-certificate or --ocsp
 		 > Fix TLSv1.3 being reported as disabled on servers that only accept pure ML-KEM or SecP hybrid groups
 		 > Fix X25519Kyber768Draft00 never being detected (wrong key share order)
 		 > Detect ML-DSA signature algorithms, and ML-DSA and SLH-DSA certificate keys

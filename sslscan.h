@@ -77,9 +77,11 @@
 #define printf_xml(format, ...)     if (options->xmlOutput) fprintf(options->xmlOutput, format, ##__VA_ARGS__)
 #define printf_verbose(format, ...) if (options->verbose) printf(format, ##__VA_ARGS__)
 
-#define printf_error(format, ...) \
+#define printf_error(format, ...) do { \
     if (!xml_to_stdout) fprintf(stderr, "%sERROR: " format "%s\n", COL_RED, ##__VA_ARGS__, RESET); \
-    printf_xml("  <error><![CDATA[" format "]]></error>\n", ##__VA_ARGS__)
+    printf_xml("  <error><![CDATA[" format "]]></error>\n", ##__VA_ARGS__); \
+    json_add_format(options->json ? json_get_array(options->json, "errors") : options->jsonErrors, NULL, format, ##__VA_ARGS__); \
+  } while (0)
 
 /* Calls close() on a file descriptor, then sets it to zero to prevent accidental re-use. */
 #define CLOSE(fd) { if ((fd) != -1) { close((fd)); (fd) = -1; } }
@@ -190,6 +192,10 @@ struct sslCheckOptions
 
     // File Handles...
     FILE *xmlOutput;
+    FILE *jsonOutput;
+    struct json *json;       /* Results for the current host, or NULL. */
+    struct json *jsonErrors; /* Errors that aren't about one host, or NULL. */
+    int jsonResults;         /* How many hosts have been written. */
 
     // TCP Connection Variables...
     short h_addrtype;
@@ -341,7 +347,7 @@ char *resolveCipherID(unsigned short cipher_id, int *cipher_bits);
 static int password_callback(char *, int, int, void *);
 const char *printableSslMethod(const SSL_METHOD *);
 ssize_t sendString(int, const char[]);
-int ssl_print_tmp_key(struct sslCheckOptions *, SSL *s);
+int ssl_print_tmp_key(struct sslCheckOptions *options, SSL *s, struct json *cipher);
 void tlsExtensionAddDefaultKeyShare(bs *tls_extensions);
 void tlsExtensionAddSupportedGroups(unsigned int tls_version, bs *tls_extensions);
 void tlsExtensionAddTLSv1_3(bs *tls_extensions);

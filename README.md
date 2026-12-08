@@ -22,10 +22,11 @@ Traffic recorded today can be decrypted later, so key exchange comes first. This
 
     ./sslscan --pqc example.com
     ./sslscan --pqc --targets=hosts.txt --xml=results.xml
+    ./sslscan --pqc --targets=hosts.txt --json=results.json
 
 `--pqc` runs this assessment instead of the normal scan. A normal scan only gains the fixes listed in the Changelog. It looks at what the server negotiates with a current browser, which post-quantum groups it accepts, and at the key of every certificate in each chain it can serve, including the root from the local trust store. It then gives one of five verdicts:
 
-| Verdict (XML value) | Meaning |
+| Verdict (XML and JSON value) | Meaning |
 |---|---|
 | `not-ready` | No standard post-quantum key exchange. Traffic recorded today could be decrypted later. |
 | `action-required` | Post-quantum key exchange works, but there is at least one FAIL finding, such as a P-256 CA key. |
@@ -48,6 +49,24 @@ It also checks:
 A scan makes about 40 connections, more if the server doesn't answer or the name has several addresses.
 
 Limits: only TLS over TCP is checked (not QUIC, SSH, IPsec or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle.
+
+### JSON output
+
+`--json` prints the results as JSON and nothing else; `--json=<file>` writes them to a file next to the normal output. It works for normal scans too. With [jq](https://jqlang.org):
+
+    # One line per host
+    ./sslscan --pqc --json --targets=hosts.txt | jq -r '.results[] | [.host, .pqc.verdict // "no result"] | @tsv'
+
+    # What to fix
+    ./sslscan --pqc --json example.com | jq -r '.results[].pqc.findings[] | select(.severity == "fail") | .text + " -> " + .action'
+
+    # Which guidance is met
+    ./sslscan --pqc --json example.com | jq '.results[].pqc.profiles | map_values(.met)'
+
+    # Hosts that still accept old protocols (normal scan)
+    ./sslscan --json --targets=hosts.txt | jq -r '.results[] | select(.protocols["TLSv1.0"] or .protocols["TLSv1.1"]) | .host'
+
+`results` has one entry for each host, in order. If `connected` is false, `errors` says why. A test that didn't run has no key, while one that found nothing has an empty list. Times are in UTC. `key.bits` is the real size of a certificate's key; for elliptic curves the XML gives half of that. `format` will change if a later version breaks compatibility.
 
 The policy is in `pqc.c`. `make check` runs its tests, using `python3` and the `openssl` (3.5 or later) command named by `OPENSSL`.
 

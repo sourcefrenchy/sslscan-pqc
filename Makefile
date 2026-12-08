@@ -24,7 +24,7 @@ else
 	PREFIX ?= /usr
 endif
 
-SRCS      = sslscan.c pqc.c
+SRCS      = sslscan.c pqc.c json.c
 BINDIR    = $(PREFIX)/bin
 MANDIR    = $(PREFIX)/share/man
 MAN1DIR   = $(MANDIR)/man1
@@ -169,14 +169,17 @@ docker:
 test:	static
 	./docker_test.sh
 
-# Unit tests for the post-quantum policy, then a scan of local OpenSSL servers.
+# Unit tests for the post-quantum policy and the JSON writer, then a scan of local OpenSSL servers.
 check: sslscan
 	$(CC) -std=gnu11 ${WARNINGS} -g -fsanitize=address,undefined -o tests/test_pqc pqc.c tests/test_pqc.c
 	./tests/test_pqc
+	$(CC) -std=gnu11 ${WARNINGS} -g -fsanitize=address,undefined -o tests/test_json json.c tests/test_json.c
+	./tests/test_json
+	python3 tests/test_json_scan.py
 	./tests/test_pqc_scan.sh
 
 clean:
-	rm -f sslscan tests/test_pqc
+	rm -f sslscan tests/test_pqc tests/test_json
 
 realclean: clean
 	if [ -d openssl ]; then ( rm -rf openssl ); fi;

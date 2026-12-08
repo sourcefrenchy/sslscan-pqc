@@ -27,4 +27,5 @@ zlib_mingw/
 
 # unit tests
 tests/test_pqc
+tests/test_json
 tests/*.dSYM/

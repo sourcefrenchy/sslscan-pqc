@@ -129,6 +129,7 @@
   #define SIZE_T_FMT "zu"
 #endif
 
+#include "json.h"
 #include "sslscan.h"
 #include "pqc.h"
 
@@ -138,7 +139,7 @@
 
 
 /** Does output xml to stdout? */
-static int xml_to_stdout = 0;
+static int xml_to_stdout = 0; /* Also set for JSON: stdout must have nothing else on it. */
 
 const char *inet_ntop(int af, const void *src, char *dst, socklen_t size);
 
@@ -869,12 +870,149 @@ int loadCerts(struct sslCheckOptions *options)
 }
 
 
+/* Adds what was written to a memory BIO, and frees it. */
+static void jsonAddBIO(struct json *parent, const char *key, BIO *bio) {
+  char *text = NULL;
+  long len = BIO_get_mem_data(bio, &text);
+  json_add_text(parent, key, len > 0 ? text : "", len > 0 ? len : 0);
+  BIO_free(bio);
+}
+
+static void jsonAddName(struct json *parent, const char *key, const X509_NAME *name) {
+  if (parent == NULL)
+    return;
+  BIO *bio = BIO_new(BIO_s_mem());
+  X509_NAME_print_ex(bio, name, 0, XN_FLAG_RFC2253 & ~ASN1_STRFLGS_ESC_MSB); /* json.c takes care of UTF-8. */
+  jsonAddBIO(parent, key, bio);
+}
+
+static void jsonAddTime(struct json *parent, const char *key, const ASN1_TIME *t) {
+  struct tm tm;
+  if (ASN1_TIME_to_tm(t, &tm))
+    json_add_format(parent, key, "%04d-%02d-%02dT%02d:%02d:%02dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+  else
+    json_add_string(parent, key, NULL);
+}
+
+static void jsonAddAltNames(struct json *cert, X509 *x509) {
+  struct json *list = json_add_array(cert, "alt_names");
+  GENERAL_NAMES *names = X509_get_ext_d2i(x509, NID_subject_alt_name, NULL, NULL);
+  for (int i = 0; i < sk_GENERAL_NAME_num(names); i++) {
+    GENERAL_NAME *name = sk_GENERAL_NAME_value(names, i);
+    BIO *bio = BIO_new(BIO_s_mem());
+    char ip[64];
+    int len = name->type == GEN_IPADD ? ASN1_STRING_length(name->d.iPAddress) : 0;
+    if ((len == 4 || len == 16) && inet_ntop(len == 4 ? AF_INET : AF_INET6, ASN1_STRING_get0_data(name->d.iPAddress), ip, sizeof(ip)) != NULL)
+      BIO_printf(bio, "IP:%s", ip);
+    else if (name->type == GEN_DNS) {
+      BIO_puts(bio, "DNS:");
+      BIO_write(bio, ASN1_STRING_get0_data(name->d.dNSName), ASN1_STRING_length(name->d.dNSName));
+    } else
+      GENERAL_NAME_print(bio, name);
+    jsonAddBIO(list, NULL, bio);
+  }
+  GENERAL_NAMES_free(names);
+}
+
+/* Adds a certificate.  If 'full' is set, that includes the certificate itself and all its extensions. */
+static void jsonAddCertificate(struct sslCheckOptions *options, X509 *x509, int full) {
+  struct json *cert = json_add_item(options->json, "certificates");
+  if (cert == NULL)
+    return;
+
+  jsonAddName(cert, "subject", X509_get_subject_name(x509));
+  int cn = X509_NAME_get_index_by_NID(X509_get_subject_name(x509), NID_commonName, -1);
+  unsigned char *text = NULL;
+  int len = cn < 0 ? -1 : ASN1_STRING_to_UTF8(&text, X509_NAME_ENTRY_get_data(X509_NAME_get_entry(X509_get_subject_name(x509), cn)));
+  if (len >= 0)
+    json_add_text(cert, "common_name", (char *)text, len);
+  else
+    json_add_string(cert, "common_name", NULL);
+  OPENSSL_free(text);
+  jsonAddAltNames(cert, x509);
+  jsonAddName(cert, "issuer", X509_get_issuer_name(x509));
+  json_add_bool(cert, "self_signed", X509_self_signed(x509, 1) == 1);
+
+  const ASN1_INTEGER *serial = X509_get0_serialNumber(x509);
+  BIO *bio = BIO_new(BIO_s_mem());
+  if (ASN1_STRING_type(serial) == V_ASN1_NEG_INTEGER)
+    BIO_puts(bio, "-");
+  for (int i = 0; i < ASN1_STRING_length(serial); i++)
+    BIO_printf(bio, "%02x", ASN1_STRING_get0_data(serial)[i]);
+  jsonAddBIO(cert, "serial", bio);
+
+  jsonAddTime(cert, "not_before", X509_get0_notBefore(x509));
+  jsonAddTime(cert, "not_after", X509_get0_notAfter(x509));
+  json_add_bool(cert, "not_yet_valid", X509_cmp_time(X509_get0_notBefore(x509), NULL) > 0);
+  json_add_bool(cert, "expired", X509_cmp_time(X509_get0_notAfter(x509), NULL) < 0);
+
+  const X509_ALGOR *algorithm = NULL;
+  const ASN1_OBJECT *object = NULL;
+  char name[128] = "";
+  X509_get0_signature(NULL, &algorithm, x509);
+  X509_ALGOR_get0(&object, NULL, NULL, algorithm);
+  OBJ_obj2txt(name, sizeof(name), object, 0);
+  json_add_string(cert, "signature_algorithm", name);
+
+  EVP_PKEY *pkey = X509_get0_pubkey(x509);
+  if (pkey != NULL) {
+    struct json *key = json_add_object(cert, "key");
+    int id = EVP_PKEY_base_id(pkey);
+    json_add_string(key, "type", EVP_PKEY_get0_type_name(pkey));
+    if (id == EVP_PKEY_RSA || id == EVP_PKEY_RSA_PSS || id == EVP_PKEY_DSA || id == EVP_PKEY_EC)
+      json_add_int(key, "bits", EVP_PKEY_bits(pkey));
+    if (id == EVP_PKEY_EC)
+      json_add_string(key, "curve", EVP_PKEY_get_group_name(pkey, name, sizeof(name), NULL) ? name : NULL);
+  } else
+    json_add_string(cert, "key", NULL);
+
+  if (!full)
+    return;
+  struct json *extensions = json_add_array(cert, "extensions");
+  for (int i = 0; i < X509_get_ext_count(x509); i++) {
+    X509_EXTENSION *ext = X509_get_ext(x509, i);
+    struct json *extension = json_add_object(extensions, NULL);
+    OBJ_obj2txt(name, sizeof(name), X509_EXTENSION_get_object(ext), 0);
+    json_add_string(extension, "name", name);
+    json_add_bool(extension, "critical", X509_EXTENSION_get_critical(ext));
+    bio = BIO_new(BIO_s_mem());
+    if (!X509V3_EXT_print(bio, ext, X509_FLAG_COMPAT, 0))
+      ASN1_STRING_print(bio, X509_EXTENSION_get_data(ext));
+    jsonAddBIO(extension, "value", bio);
+  }
+  bio = BIO_new(BIO_s_mem());
+  PEM_write_bio_X509(bio, x509);
+  jsonAddBIO(cert, "pem", bio);
+}
+
+static void jsonAddHeartbleed(struct sslCheckOptions *options, const SSL_METHOD *sslMethod, int vulnerable) {
+  struct json *item = json_add_item(options->json, "heartbleed");
+  json_add_string(item, "protocol", printableSslMethod(sslMethod));
+  json_add_bool(item, "vulnerable", vulnerable);
+}
+
+static void jsonAddClientCipher(struct sslCheckOptions *options, const char *name, const char *provider) {
+  struct json *item = json_add_item(options->json, "client_ciphers");
+  json_add_string(item, "name", name);
+  json_add_string(item, "provider", provider);
+}
+
+static void jsonAddSignatureAlgorithm(struct sslCheckOptions *options, int tls_version, const char *name, unsigned int id) {
+  struct json *item = json_add_item(options->json, "signature_algorithms");
+  json_add_string(item, "protocol", getPrintableTLSName(tls_version));
+  json_add_string(item, "name", name);
+  json_add_format(item, "id", "0x%04x", id);
+}
+
 // Test renegotiation
 int outputRenegotiation( struct sslCheckOptions *options, struct renegotiationOutput *outputData)
 {
 
     printf_xml("  <renegotiation supported=\"%d\" secure=\"%d\" />\n",
         outputData->supported, outputData->secure);
+    struct json *renegotiation = json_add_object(options->json, "renegotiation");
+    json_add_bool(renegotiation, "supported", outputData->supported);
+    json_add_bool(renegotiation, "secure", outputData->secure);
 
     if (outputData->secure)
     {
@@ -968,6 +1106,7 @@ int testCompression(struct sslCheckOptions *options, const SSL_METHOD *sslMethod
                         {
                             printf_xml("  <compression supported=\"%d\" />\n",
                                 SSL_SESSION_get_compress_id(session));
+                            json_add_bool(options->json, "compression", SSL_SESSION_get_compress_id(session) != 0);
 
                             if (SSL_SESSION_get_compress_id(session) == 0)
                             {
@@ -1124,6 +1263,7 @@ int testFallback(struct sslCheckOptions *options,  const SSL_METHOD *sslMethod)
                             {
                                 printf("Server %sdoes not%s support TLS Fallback SCSV\n\n", COL_RED, RESET);
                                 printf_xml("  <fallback supported=\"0\" />\n");
+                                json_add_bool(options->json, "fallback_scsv", false);
                             }
                         }
                         else
@@ -1137,6 +1277,7 @@ int testFallback(struct sslCheckOptions *options,  const SSL_METHOD *sslMethod)
                                     {
                                         printf("Server %ssupports%s TLS Fallback SCSV\n\n", COL_GREEN, RESET);
                                         printf_xml("  <fallback supported=\"1\" />\n");
+                                        json_add_bool(options->json, "fallback_scsv", true);
                                         status = false;
                                     }
                                 }
@@ -1478,12 +1619,14 @@ int testHeartbleed(struct sslCheckOptions *options, const SSL_METHOD *sslMethod)
             {
                 printf("%svulnerable%s to heartbleed\n", COL_RED, RESET);
                 printf_xml("  <heartbleed sslversion=\"%s\" vulnerable=\"1\" />\n", printableSslMethod(sslMethod));
+                jsonAddHeartbleed(options, sslMethod, true);
                 close(socketDescriptor);
                 return status;
             }
         }
         printf("%snot vulnerable%s to heartbleed\n", COL_GREEN, RESET);
         printf_xml("  <heartbleed sslversion=\"%s\" vulnerable=\"0\" />\n", printableSslMethod(sslMethod));
+        jsonAddHeartbleed(options, sslMethod, false);
 
         // Disconnect from host
         close(socketDescriptor);
@@ -1500,7 +1643,7 @@ int testHeartbleed(struct sslCheckOptions *options, const SSL_METHOD *sslMethod)
 }
 
 
-int ssl_print_tmp_key(struct sslCheckOptions *options, SSL *s)
+int ssl_print_tmp_key(struct sslCheckOptions *options, SSL *s, struct json *cipher)
 {
     const char *groupname;
 #ifndef LIBRESSL_VERSION_NUMBER
@@ -1548,6 +1691,7 @@ int ssl_print_tmp_key(struct sslCheckOptions *options, SSL *s)
             printf(" DHE %d bits", EVP_PKEY_bits(key));
         }
         printf_xml(" dhebits=\"%d\"", EVP_PKEY_bits(key));
+        json_add_int(cipher, "key_exchange_bits", EVP_PKEY_bits(key));
         break;
     case EVP_PKEY_EC:
         {
@@ -1561,15 +1705,21 @@ int ssl_print_tmp_key(struct sslCheckOptions *options, SSL *s)
                 cname = OBJ_nid2sn(nid);
             printf(" Curve %s DHE %d", cname, EVP_PKEY_bits(key));
             printf_xml(" curve=\"%s\" ecdhebits=\"%d\"", cname, EVP_PKEY_bits(key));
+            json_add_string(cipher, "curve", cname);
+            json_add_int(cipher, "key_exchange_bits", EVP_PKEY_bits(key));
         }
 	break;
     case EVP_PKEY_X25519:
       printf(" Curve %s25519%s DHE %d", COL_GREEN, RESET, EVP_PKEY_bits(key));
       printf_xml(" curve=\"25519\" ecdhebits=\"%d\"", EVP_PKEY_bits(key));
+      json_add_string(cipher, "curve", "25519");
+      json_add_int(cipher, "key_exchange_bits", EVP_PKEY_bits(key));
       break;
     case EVP_PKEY_X448:
       printf(" Curve %s448%s DHE %d", COL_GREEN, RESET, EVP_PKEY_bits(key));
       printf_xml(" curve=\"448\" ecdhebits=\"%d\"", EVP_PKEY_bits(key));
+      json_add_string(cipher, "curve", "448");
+      json_add_int(cipher, "key_exchange_bits", EVP_PKEY_bits(key));
       break;
     default:
       printf(" %sUnknown ID (%d)%s", COL_YELLOW, EVP_PKEY_id(key), RESET);
@@ -1616,7 +1766,7 @@ char *cipherRemove(char *str, const char *sub) {
     return str;
 }
 
-/* Outputs an accepted cipher to the console and XML file. */
+/* Outputs an accepted cipher to the console, and the XML and JSON files. */
 void outputCipher(struct sslCheckOptions *options, SSL *ssl, const char *cleanSslMethod, uint32_t cipherid, const char *ciphername, int cipherbits, int cipher_accepted, unsigned int milliseconds_elapsed) {
   char hexCipherId[8] = {0};
   char *strength;
@@ -1625,11 +1775,15 @@ void outputCipher(struct sslCheckOptions *options, SSL *ssl, const char *cleanSs
 
   printf_xml("  <cipher status=\"");
   if (cipher_accepted) {
+    struct json *cipher = json_add_item(options->json, "ciphers");
+    json_add_string(cipher, "protocol", cleanSslMethod);
     if (strcmp(options->cipherstring, CIPHERSUITE_LIST_ALL) && strcmp(options->cipherstring, TLSV13_CIPHERSUITES)) {
+      json_add_string(cipher, "status", "accepted");
       printf_xml("accepted\"");
       printf("Accepted  ");
     }
     else {
+      json_add_string(cipher, "status", "preferred");
       printf_xml("preferred\"");
       printf("%sPreferred%s ", COL_GREEN, RESET);
     }
@@ -1772,14 +1926,22 @@ void outputCipher(struct sslCheckOptions *options, SSL *ssl, const char *cleanSs
         strength = "acceptable";
     }
     printf_xml(" strength=\"%s\"", strength);
+    json_add_string(cipher, "name", ciphername);
+    json_add_string(cipher, "id", hexCipherId);
+    if (cipherbits >= 0)
+      json_add_int(cipher, "bits", cipherbits);
+    else
+      json_add_string(cipher, "bits", NULL);
+    json_add_string(cipher, "strength", strength);
 
     if ((options->cipher_details == true) && (ssl != NULL))
-      ssl_print_tmp_key(options, ssl);
+      ssl_print_tmp_key(options, ssl, cipher);
 
     // Timing
     if (options->showTimes) {
       printf(" %s%ums%s", COL_GREY, milliseconds_elapsed, RESET);
       printf_xml(" time=\"%u\"", milliseconds_elapsed);
+      json_add_int(cipher, "time_ms", milliseconds_elapsed);
     }
 
     printf("\n");
@@ -2017,6 +2179,8 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                         {
                             printf("\n  %sSSL Certificate:%s\n", COL_BLUE, RESET);
                             printf_xml("  <certificate type=\"short\">\n");
+                            if (json_is_empty(json_get_array(options->json, "certificates"))) // Not if showCertificate() added it.
+                                jsonAddCertificate(options, x509Cert, false);
                             // Cert Serial No. - Code adapted from OpenSSL's crypto/asn1/t_x509.c
                             if (!(X509_FLAG_COMPAT & X509_FLAG_NO_SERIAL))
                             {
@@ -2457,6 +2621,7 @@ int ocspRequest(struct sslCheckOptions *options)
                         SSL_set_tlsext_host_name (ssl, options->sniname);
 			SSL_set_tlsext_status_type(ssl, TLSEXT_STATUSTYPE_ocsp);
 			SSL_CTX_set_tlsext_status_cb(options->ctx, ocsp_resp_cb);
+			SSL_CTX_set_tlsext_status_arg(options->ctx, options);
                         
 			// Connect SSL over socket
                         cipherStatus = SSL_connect(ssl);
@@ -2484,6 +2649,8 @@ int ocspRequest(struct sslCheckOptions *options)
                         else
                         {
                             printf("\n%sFailed to connect to get OCSP status.%s\n", COL_RED, RESET);
+                            if (options->json)
+                                json_add_string(json_get_array(options->json, "errors"), NULL, "Failed to connect to get OCSP status.");
                             printf("Most likely cause is server not supporting %s, try manually specifying version\n", printableSslMethod(sslMethod));
                         }
                         // Free SSL object
@@ -2523,11 +2690,12 @@ int ocspRequest(struct sslCheckOptions *options)
     return status;
 }
 
-static int ocsp_resp_cb(SSL *s, void *unused) {
+static int ocsp_resp_cb(SSL *s, void *arg) {
+    struct sslCheckOptions *options = arg;
     const unsigned char *p = NULL;
     int len = 0;
     OCSP_RESPONSE *o = NULL;
-    BIO *bp = BIO_new_fp(stdout, BIO_NOCLOSE);
+    BIO *bp = xml_to_stdout ? BIO_new(BIO_s_null()) : BIO_new_fp(stdout, BIO_NOCLOSE);
     int i = 0;
     long l = 0;
     OCSP_CERTID *cid = NULL;
@@ -2541,6 +2709,9 @@ static int ocsp_resp_cb(SSL *s, void *unused) {
 
 
     len = SSL_get_tlsext_status_ocsp_resp(s, &p);
+    struct json *ocsp = json_add_object(options->json, "ocsp");
+    json_add_bool(ocsp, "stapled", p != NULL);
+    json_add_array(ocsp, "responses");
     if (p == NULL) {
         BIO_puts(bp, "No OCSP response received.\n\n");
         goto err;
@@ -2602,6 +2773,13 @@ static int ocsp_resp_cb(SSL *s, void *unused) {
         if (ocsp_certid_print(bp, cid, 4) <= 0)
             goto err;
         cst = single->certStatus;
+        struct json *response = json_add_item(ocsp, "responses");
+        json_add_string(response, "status", OCSP_cert_status_str(cst->type));
+        if (cst->type == V_OCSP_CERTSTATUS_REVOKED)
+            jsonAddTime(response, "revoked", cst->value.revoked->revocationTime);
+        jsonAddTime(response, "this_update", single->thisUpdate);
+        if (single->nextUpdate) // Without this, ASN1_TIME_to_tm() would give the current time.
+            jsonAddTime(response, "next_update", single->nextUpdate);
         if (BIO_puts(bp, "    Cert Status: ") <= 0)
             goto err;
         if (cst->type == V_OCSP_CERTSTATUS_GOOD) {
@@ -2802,6 +2980,8 @@ int showCertificate(struct sslCheckOptions *options)
                                 if (x509Cert != NULL)
                                 {
 
+                                    jsonAddCertificate(options, x509Cert, true);
+
                                     // Print a base64 blob version of the cert
                                     printf("    Certificate blob:\n");
                                     PEM_write_bio_X509(stdoutBIO,x509Cert);
@@ -2830,7 +3010,7 @@ int showCertificate(struct sslCheckOptions *options)
                                         ASN1_INTEGER *bs;
                                         BIO *bp;
                                         BIO *xml_bp;
-                                        bp = BIO_new_fp(stdout, BIO_NOCLOSE);
+                                        bp = xml_to_stdout ? BIO_new(BIO_s_null()) : BIO_new_fp(stdout, BIO_NOCLOSE);
                                         if (options->xmlOutput)
                                             xml_bp = BIO_new_fp(options->xmlOutput, BIO_NOCLOSE);
                                         long l;
@@ -3251,6 +3431,7 @@ int showTrustedCAs(struct sslCheckOptions *options)
                                 {
                                     xn=sk_X509_NAME_value(sk2,tempInt);
                                     X509_NAME_oneline(xn,buffer,sizeof(buffer));
+                                    jsonAddName(json_get_array(options->json, "client_cas"), NULL, xn);
                                     if (options->xmlOutput)
                                     {
                                         printf_xml("  <ca>\n");
@@ -3462,6 +3643,7 @@ int testHost(struct sslCheckOptions *options)
 
     printf("  %sSSL/TLS Protocols:%s\n", COL_BLUE, RESET);
     options->ssl_legacy_supported = false;
+    struct json *protocols = json_add_object(options->json, "protocols");
 
     // Check if SSLv2 is enabled.
     if ((options->sslVersion == ssl_all) || (options->sslVersion == ssl_v2)) {
@@ -3469,9 +3651,11 @@ int testHost(struct sslCheckOptions *options)
         options->ssl_legacy_supported = true;
         printf("SSLv2     %senabled%s\n", COL_RED, RESET);
         printf_xml("  <protocol type=\"ssl\" version=\"2\" enabled=\"1\" />\n");
+        json_add_bool(protocols, "SSLv2", true);
       } else {
         printf("SSLv2     %sdisabled%s\n", COL_GREEN, RESET);
         printf_xml("  <protocol type=\"ssl\" version=\"2\" enabled=\"0\" />\n");
+        json_add_bool(protocols, "SSLv2", false);
       }
     }
 
@@ -3481,9 +3665,11 @@ int testHost(struct sslCheckOptions *options)
         options->ssl_legacy_supported = true;
 	printf("SSLv3     %senabled%s\n", COL_RED, RESET);
 	printf_xml("  <protocol type=\"ssl\" version=\"3\" enabled=\"1\" />\n");
+	json_add_bool(protocols, "SSLv3", true);
       } else {
 	printf("SSLv3     %sdisabled%s\n", COL_GREEN, RESET);
 	printf_xml("  <protocol type=\"ssl\" version=\"3\" enabled=\"0\" />\n");
+	json_add_bool(protocols, "SSLv3", false);
       }
     }
 
@@ -3492,9 +3678,11 @@ int testHost(struct sslCheckOptions *options)
       if ((options->tls10_supported = checkIfTLSVersionIsSupported(options, TLSv1_0))) {
 	printf("TLSv1.0   %senabled%s\n", COL_YELLOW, RESET);
 	printf_xml("  <protocol type=\"tls\" version=\"1.0\" enabled=\"1\" />\n");
+	json_add_bool(protocols, "TLSv1.0", true);
       } else {
 	printf("TLSv1.0   %sdisabled%s\n", COL_GREEN, RESET);
 	printf_xml("  <protocol type=\"tls\" version=\"1.0\" enabled=\"0\" />\n");
+	json_add_bool(protocols, "TLSv1.0", false);
       }
     }
 
@@ -3502,9 +3690,11 @@ int testHost(struct sslCheckOptions *options)
       if ((options->tls11_supported = checkIfTLSVersionIsSupported(options, TLSv1_1))) {
 	printf("TLSv1.1   %senabled%s\n", COL_YELLOW, RESET);
 	printf_xml("  <protocol type=\"tls\" version=\"1.1\" enabled=\"1\" />\n");
+	json_add_bool(protocols, "TLSv1.1", true);
       } else {
 	printf("TLSv1.1   %sdisabled%s\n", COL_GREEN, RESET);
 	printf_xml("  <protocol type=\"tls\" version=\"1.1\" enabled=\"0\" />\n");
+	json_add_bool(protocols, "TLSv1.1", false);
       }
     }
 
@@ -3512,9 +3702,11 @@ int testHost(struct sslCheckOptions *options)
       if ((options->tls12_supported = checkIfTLSVersionIsSupported(options, TLSv1_2))) {
 	printf("TLSv1.2   enabled\n");
 	printf_xml("  <protocol type=\"tls\" version=\"1.2\" enabled=\"1\" />\n");
+	json_add_bool(protocols, "TLSv1.2", true);
       } else {
 	printf("TLSv1.2   disabled\n");
 	printf_xml("  <protocol type=\"tls\" version=\"1.2\" enabled=\"0\" />\n");
+	json_add_bool(protocols, "TLSv1.2", false);
       }
     }
 
@@ -3522,9 +3714,11 @@ int testHost(struct sslCheckOptions *options)
       if ((options->tls13_supported = checkIfTLSVersionIsSupported(options, TLSv1_3))) {
 	printf("TLSv1.3   %senabled%s\n", COL_GREEN, RESET);
 	printf_xml("  <protocol type=\"tls\" version=\"1.3\" enabled=\"1\" />\n");
+	json_add_bool(protocols, "TLSv1.3", true);
       } else {
 	printf("TLSv1.3   %sdisabled%s\n", COL_YELLOW, RESET);
 	printf_xml("  <protocol type=\"tls\" version=\"1.3\" enabled=\"0\" />\n");
+	json_add_bool(protocols, "TLSv1.3", false);
       }
     }
     printf("\n");
@@ -3560,6 +3754,7 @@ int testHost(struct sslCheckOptions *options)
         {
             printf("    %s\n",sslCipherPointer->name);
             printf_xml("  <client-cipher cipher=\"%s\" provider=\"openssl\" />\n", sslCipherPointer->name);
+            jsonAddClientCipher(options, sslCipherPointer->name, "openssl");
 
             sslCipherPointer = sslCipherPointer->next;
         }
@@ -3567,6 +3762,7 @@ int testHost(struct sslCheckOptions *options)
         for (int i = 0; i < (sizeof(missing_ciphersuites) / sizeof(struct missing_ciphersuite)); i++) {
             printf("    %s\n", missing_ciphersuites[i].protocol_name);
             printf_xml("  <client-cipher cipher=\"%s\" provider=\"sslscan\" />\n", missing_ciphersuites[i].protocol_name);
+            jsonAddClientCipher(options, missing_ciphersuites[i].protocol_name, "sslscan");
         }
         printf("\n");
     }
@@ -3626,6 +3822,7 @@ int testHost(struct sslCheckOptions *options)
 
     if (options->ciphersuites)
     {
+        json_add_array(options->json, "ciphers");
         // Test supported ciphers...
         printf("  %sSupported Server Cipher(s):%s\n", COL_BLUE, RESET);
         switch (options->sslVersion)
@@ -3662,16 +3859,23 @@ int testHost(struct sslCheckOptions *options)
 
     // Enumerate key exchange groups.
     if (options->groups)
+    {
+        json_add_array(options->json, "groups");
         testSupportedGroups(options);
+    }
 
     // Enumerate signature algorithms.
     if (options->signature_algorithms)
+    {
+        json_add_array(options->json, "signature_algorithms");
         testSignatureAlgorithms(options);
+    }
 
     // Certificate checks
     if (status == true && (options->showCertificate == true || options->checkCertificate == true))
     {
         printf_xml(" <certificates>\n");
+        json_add_array(options->json, "certificates");
 
         // Full certificate details
         if (status == true && (options->showCertificate == true || options->showCertificates == true))
@@ -3699,6 +3903,7 @@ int testHost(struct sslCheckOptions *options)
     // Print client auth trusted CAs
     if (options->showTrustedCAs == true)
     {
+        json_add_array(options->json, "client_cas");
         status = showTrustedCAs(options);
     }
 
@@ -3719,6 +3924,72 @@ int testHost(struct sslCheckOptions *options)
 }
 
 
+/* Set while there is a JSON file to complete. */
+static struct sslCheckOptions *json_unfinished = NULL;
+
+static void jsonWriteHost(struct sslCheckOptions *options) {
+  if (options->json == NULL)
+    return;
+  fputs(options->jsonResults++ ? ",\n    " : "\n    ", options->jsonOutput);
+  json_write(options->jsonOutput, options->json, 2);
+  fflush(options->jsonOutput);
+  json_free(options->json);
+  options->json = NULL;
+}
+
+/* Completes the JSON file.  This also runs on exit(), so that the file is valid even then. */
+static void jsonFinish(void) {
+  struct sslCheckOptions *options = json_unfinished;
+  if (options == NULL)
+    return;
+  json_unfinished = NULL;
+  if (options->json != NULL)
+    json_add_string(json_get_array(options->json, "errors"), NULL, "The scan stopped early.");
+  jsonWriteHost(options);
+  fprintf(options->jsonOutput, "%s],\n  \"errors\": ", options->jsonResults ? "\n  " : "");
+  json_write(options->jsonOutput, options->jsonErrors, 1);
+  fputs("\n}\n", options->jsonOutput);
+  json_free(options->jsonErrors);
+  options->jsonErrors = NULL;
+  int failed = ferror(options->jsonOutput);
+  if (fclose(options->jsonOutput) != 0 || failed)
+    fprintf(stderr, "ERROR: Could not write all of the JSON output.\n");
+}
+
+static void jsonStart(struct sslCheckOptions *options, const char *path) {
+  if (strcmp(path, "-") == 0) {
+    options->jsonOutput = stdout;
+    xml_to_stdout = 1;
+  } else if ((options->jsonOutput = fopen(path, "w")) == NULL) {
+    printf_error("Could not open JSON output file %s.", path);
+    exit(1);
+  }
+  options->jsonErrors = json_new_array();
+  fprintf(options->jsonOutput, "{\n  \"format\": 1,\n  \"version\": \"%s\",\n  \"openssl\": \"%s\",\n  \"results\": [", VERSION, OpenSSL_version(OPENSSL_VERSION));
+  json_unfinished = options;
+  atexit(jsonFinish);
+}
+
+/* Connects to the current host and tests it. */
+static void testTarget(struct sslCheckOptions *options) {
+  if (options->jsonOutput != NULL) {
+    ASN1_TIME *now = X509_gmtime_adj(NULL, 0);
+    options->json = json_new_object();
+    json_add_string(options->json, "host", options->host);
+    json_add_int(options->json, "port", options->port);
+    json_add_string(options->json, "sni", options->sniname);
+    jsonAddTime(options->json, "started", now);
+    json_add_bool(options->json, "connected", false);
+    json_add_array(options->json, "errors");
+    ASN1_TIME_free(now);
+  }
+  if (testConnection(options)) {
+    json_add_bool(options->json, "connected", true);
+    testHost(options);
+  }
+  jsonWriteHost(options);
+}
+
 int main(int argc, char *argv[])
 {
     // Variables...
@@ -3728,6 +3999,7 @@ int main(int argc, char *argv[])
     int tempInt;
     int maxSize;
     int xmlArg;
+    const char *jsonPath = NULL;
     int mode = mode_help;
     int msec;
     FILE *targetsFile;
@@ -3886,6 +4158,12 @@ int main(int argc, char *argv[])
         // XML Output
         else if (strncmp("--xml=", argv[argLoop], 6) == 0)
             xmlArg = argLoop;
+
+        // JSON Output
+        else if (strcmp("--json", argv[argLoop]) == 0)
+            jsonPath = "-";
+        else if (strncmp("--json=", argv[argLoop], 7) == 0)
+            jsonPath = argv[argLoop] + 7;
 
         // Verbose
         else if (strcmp("--verbose", argv[argLoop]) == 0)
@@ -4179,6 +4457,12 @@ int main(int argc, char *argv[])
             mode = mode_help;
     }
 
+    if (jsonPath != NULL && xmlArg > 0 && strcmp(jsonPath, argv[xmlArg] + 6) == 0 && mode != mode_help)
+    {
+        printf_error("--json and --xml can't both write to %s.", strcmp(jsonPath, "-") == 0 ? "STDOUT" : jsonPath);
+        exit(1);
+    }
+
     // Open XML file output...
     if ((xmlArg > 0) && (mode != mode_help))
     {
@@ -4200,6 +4484,9 @@ int main(int argc, char *argv[])
         // Output file header...
         fprintf(options->xmlOutput, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<document title=\"SSLScan Results\" version=\"%s\" web=\"http://github.com/rbsec/sslscan\">\n", VERSION);
     }
+
+    if (jsonPath != NULL && (mode == mode_single || mode == mode_multiple))
+        jsonStart(options, jsonPath);
 
     // Build the list of ciphers missing from OpenSSL.
     findMissingCiphers();
@@ -4283,6 +4570,8 @@ int main(int argc, char *argv[])
             printf("  %s--verbose%s            Display verbose output\n", COL_GREEN, RESET);
             printf("  %s--version%s            Display the program version\n", COL_GREEN, RESET);
             printf("  %s--xml=<file>%s         Output results to an XML file. Use - for STDOUT.\n", COL_GREEN, RESET);
+            printf("  %s--json%s               Output results as JSON to STDOUT\n", COL_GREEN, RESET);
+            printf("  %s--json=<file>%s        Output results to a JSON file\n", COL_GREEN, RESET);
             printf("  %s--help%s               Display the help text you are now reading\n\n", COL_GREEN, RESET);
             printf("%sExample:%s\n", COL_BLUE, RESET);
             printf("  %s%s 127.0.0.1%s\n", COL_GREEN, argv[0], RESET);
@@ -4298,10 +4587,7 @@ int main(int argc, char *argv[])
             // Do the testing...
             if (mode == mode_single)
             {
-                if (testConnection(options))
-                {
-                    testHost(options);
-                }
+                testTarget(options);
             }
             else
             {
@@ -4362,10 +4648,7 @@ int main(int argc, char *argv[])
                                 }
 
                                 // Test the host...
-                                if (testConnection(options))
-                                {
-                                    testHost(options);
-                                }
+                                testTarget(options);
                                 printf("\n\n");
                             }
                             readLine(targetsFile, line, sizeof(line));
@@ -4392,6 +4675,7 @@ int main(int argc, char *argv[])
         fprintf(options->xmlOutput, "</document>\n");
         fclose(options->xmlOutput);
     }
+    jsonFinish();
 
     return 0;
 }
@@ -6198,6 +6482,12 @@ int testSupportedGroups(struct sslCheckOptions *options) {
       char *printable_TLS_name = getPrintableTLSName(tls_version);
       printf("%s  %s%d%s bits  %s%s%s\n", printable_TLS_name, bits_color, group_bit_strength, RESET, color, group_name, RESET);
       printf_xml("  <group sslversion=\"%s\" bits=\"%d\" name=\"%s\" id=\"0x%04x\" strength=\"%s\" />\n", printable_TLS_name, group_bit_strength, group_name, group_id, strength);
+      struct json *group = json_add_item(options->json, "groups");
+      json_add_string(group, "protocol", printable_TLS_name);
+      json_add_string(group, "name", group_name);
+      json_add_format(group, "id", "0x%04x", group_id);
+      json_add_int(group, "bits", group_bit_strength);
+      json_add_string(group, "strength", strength);
     }
   }
 
@@ -6369,10 +6659,12 @@ int testSignatureAlgorithms(struct sslCheckOptions *options) {
       if (sig_id == BOGUS_SIG_ALG_ID) {
         printf("%s%s  Server accepts all signature algorithms.%s\n", getPrintableTLSName(tls_version), COL_RED, RESET);
         printf_xml("  <connection-signature-algorithm sslversion=\"%s\" name=\"ANY\" id=\"0xfdff\" />\n", getPrintableTLSName(tls_version));
+        jsonAddSignatureAlgorithm(options, tls_version, "ANY", sig_id);
         break;
       } else {
         printf("%s  %s%s%s\n", getPrintableTLSName(tls_version), color, sig_name, RESET);
         printf_xml("  <connection-signature-algorithm sslversion=\"%s\" name=\"%s\" id=\"0x%04x\" />\n", getPrintableTLSName(tls_version), sig_name, sig_id);
+        jsonAddSignatureAlgorithm(options, tls_version, sig_name, sig_id);
       }
     }
   }
@@ -7046,7 +7338,7 @@ static void pqcXmlText(FILE *f, const char *s) {
     }
 }
 
-static void pqcPrintProfile(struct sslCheckOptions *options, const char *id, const char *name, const struct pqc_profile *p) {
+static void pqcPrintProfile(struct sslCheckOptions *options, struct json *profiles, const char *id, const char *name, const struct pqc_profile *p) {
   const char *color = p->result == PQC_YES ? COL_GREEN : COL_YELLOW;
   printf("  %-44s %s%s%s%s%s\n", name, color, pqc_result_id(p->result), RESET, !p->missing[0] ? "" : p->result == PQC_NO ? " - needs: " : " - ", p->missing);
   if (options->xmlOutput) {
@@ -7054,11 +7346,25 @@ static void pqcPrintProfile(struct sslCheckOptions *options, const char *id, con
     pqcXmlText(options->xmlOutput, p->missing);
     fprintf(options->xmlOutput, "\" />\n");
   }
+  struct json *profile = json_add_object(profiles, id);
+  json_add_string(profile, "name", name);
+  json_add_string(profile, "met", pqc_result_id(p->result));
+  json_add_string(profile, "missing", p->missing[0] ? p->missing : NULL);
 }
 
 static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_facts *facts, const struct pqc_report *report) {
   printf("\n  %sPost-Quantum Readiness:%s\n", COL_BLUE, RESET);
   printf_xml("  <pqc verdict=\"%s\" browser-group=\"%s\">\n", pqc_verdict_id(report->verdict), pqc_group_name(facts->browser_group));
+  struct json *pqc = json_add_object(options->json, "pqc");
+  json_add_string(pqc, "verdict", pqc_verdict_id(report->verdict));
+  json_add_string(pqc, "summary", pqc_verdict_text(report->verdict));
+  json_add_string(pqc, "browser_group", facts->browser_group ? pqc_group_name(facts->browser_group) : NULL);
+  json_add_string(pqc, "server", facts->software.server[0] ? facts->software.server : NULL);
+  json_add_string(pqc, "platform", facts->software.platform);
+  json_add_array(pqc, "groups");
+  json_add_array(pqc, "addresses");
+  json_add_array(pqc, "chains");
+  json_add_array(pqc, "findings");
 
   printf("TLSv1.3 key exchange groups:\n");
   for (int i = 0; i < facts->n_groups; i++) {
@@ -7068,6 +7374,10 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
     const char *color = pqc_group_is_standard_pq(g->id) ? COL_GREEN : (g->kind == PQC_GROUP_OBSOLETE ? COL_RED : "");
     printf("  %s%-26s%s %s\n", color, g->name, RESET, kinds[g->kind]);
     printf_xml("   <pqc-group id=\"0x%04x\" name=\"%s\" kind=\"%s\" />\n", g->id, g->name, kind_ids[g->kind]);
+    struct json *group = json_add_item(pqc, "groups");
+    json_add_string(group, "name", g->name);
+    json_add_format(group, "id", "0x%04x", g->id);
+    json_add_string(group, "kind", kind_ids[g->kind]);
   }
   if (facts->n_groups == 0)
     printf("  none\n");
@@ -7079,6 +7389,10 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
     const char *got = !a->answered ? "no connection" : a->group ? pqc_group_name(a->group) : "no TLSv1.3";
     printf("  %-40s %s%s%s\n", a->ip, pqc_group_is_standard_pq(a->group) ? COL_GREEN : "", got, RESET);
     printf_xml("   <pqc-address ip=\"%s\" answered=\"%d\" group=\"%s\" />\n", a->ip, a->answered, pqc_group_name(a->group));
+    struct json *address = json_add_item(pqc, "addresses");
+    json_add_string(address, "ip", a->ip);
+    json_add_bool(address, "answered", a->answered);
+    json_add_string(address, "group", a->group ? pqc_group_name(a->group) : NULL);
   }
 
   if (facts->software.server[0]) {
@@ -7094,6 +7408,9 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
     const struct pqc_chain *chain = &facts->chains[c];
     printf("Certificate chain (%s%s):\n", chain->label, chain->trusted ? "" : "; not trusted by the local store, shown as served");
     printf_xml("   <pqc-chain client=\"%s\" trusted=\"%d\">\n", chain->label, chain->trusted);
+    struct json *json_chain = json_add_item(pqc, "chains");
+    json_add_string(json_chain, "client", chain->label);
+    json_add_bool(json_chain, "trusted", chain->trusted);
     for (int i = 0; i < chain->n_certs; i++) {
       const struct pqc_cert *cert = &chain->certs[i];
       const char *color = (i > 0 && cert->is_p256) ? COL_RED : "";
@@ -7103,6 +7420,10 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
         pqcXmlText(options->xmlOutput, cert->subject);
         fprintf(options->xmlOutput, "\" />\n");
       }
+      struct json *json_cert = json_add_item(json_chain, "certificates");
+      json_add_string(json_cert, "subject", cert->subject);
+      json_add_string(json_cert, "key", cert->key_name);
+      json_add_string(json_cert, "signature", cert->sig_name);
     }
     printf_xml("   </pqc-chain>\n");
   }
@@ -7125,17 +7446,24 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
       pqcXmlText(options->xmlOutput, f->source ? f->source : "");
       fprintf(options->xmlOutput, "\" />\n");
     }
+    struct json *finding = json_add_item(pqc, "findings");
+    json_add_string(finding, "id", f->id);
+    json_add_string(finding, "severity", pqc_severity_id(f->severity));
+    json_add_string(finding, "text", f->text);
+    json_add_string(finding, "action", f->action);
+    json_add_string(finding, "source", f->source);
   }
 
+  struct json *profiles = json_add_object(pqc, "profiles");
   printf("\nMeets published guidance:\n");
-  pqcPrintProfile(options, "ncsc-pq-tls13", "NCSC post-quantum TLS key exchange", &report->ncsc);
-  pqcPrintProfile(options, "eu-acm-3.0", "EU, BSI and ANSSI hybrid key exchange", &report->eu_kex);
-  pqcPrintProfile(options, "asd-ism-2030", "Australia's ISM after 2030", &report->asd2030);
-  pqcPrintProfile(options, "nist-key-establishment", "NIST post-quantum key exchange (FIPS 203)", &report->nist_kex);
-  pqcPrintProfile(options, "nist-signatures", "NIST post-quantum signatures (FIPS 204/205)", &report->nist_sig);
-  pqcPrintProfile(options, "chrome-2027-03-15", "Chrome from 15 March 2027 (no P-256 CA)", &report->chrome2027);
-  pqcPrintProfile(options, "cnsa-1.0", "NSA CNSA 1.0 (interim, classical)", &report->cnsa1);
-  pqcPrintProfile(options, "cnsa-2.0", "NSA CNSA 2.0 (National Security Systems)", &report->cnsa2);
+  pqcPrintProfile(options, profiles, "ncsc-pq-tls13", "NCSC post-quantum TLS key exchange", &report->ncsc);
+  pqcPrintProfile(options, profiles, "eu-acm-3.0", "EU, BSI and ANSSI hybrid key exchange", &report->eu_kex);
+  pqcPrintProfile(options, profiles, "asd-ism-2030", "Australia's ISM after 2030", &report->asd2030);
+  pqcPrintProfile(options, profiles, "nist-key-establishment", "NIST post-quantum key exchange (FIPS 203)", &report->nist_kex);
+  pqcPrintProfile(options, profiles, "nist-signatures", "NIST post-quantum signatures (FIPS 204/205)", &report->nist_sig);
+  pqcPrintProfile(options, profiles, "chrome-2027-03-15", "Chrome from 15 March 2027 (no P-256 CA)", &report->chrome2027);
+  pqcPrintProfile(options, profiles, "cnsa-1.0", "NSA CNSA 1.0 (interim, classical)", &report->cnsa1);
+  pqcPrintProfile(options, profiles, "cnsa-2.0", "NSA CNSA 2.0 (National Security Systems)", &report->cnsa2);
 
   const char *color = report->verdict == PQC_NOT_READY ? COL_RED : (report->verdict == PQC_ACTION_REQUIRED || report->verdict == PQC_INCONCLUSIVE ? COL_YELLOW : COL_GREEN);
   printf("\nVerdict: %s%s%s\n\n", color, pqc_verdict_text(report->verdict), RESET);
