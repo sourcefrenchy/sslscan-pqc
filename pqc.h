@@ -18,7 +18,7 @@
 
 #define PQC_MAX_GROUPS 32
 #define PQC_MAX_CERTS 10
-#define PQC_MAX_CHAINS 6
+#define PQC_MAX_CHAINS 8
 #define PQC_MAX_FINDINGS 32
 #define PQC_MAX_ADDRESSES 8
 
@@ -87,6 +87,7 @@ struct pqc_session {
   int dh_bits;            /* TLSv1.2 finite-field DH only. */
   int sig_hash_bits;      /* Digest of the server's handshake signature, or 0 if n/a. */
   int chain;              /* Index into pqc_facts.chains. */
+  int unanswered;         /* The connection was lost, so nothing is known. */
   int no_ems;             /* TLSv1.2 without Extended Master Secret. */
 };
 
@@ -122,7 +123,8 @@ struct pqc_facts {
   struct pqc_software software;
   struct pqc_session cnsa1_tls12, cnsa1_tls13, cnsa2;
   struct pqc_session p256_tls12; /* The same for a TLSv1.2 client that prefers P-256. */
-  int n_chains;           /* chains[0] is what a browser gets, when there is one. */
+  int browser_chain_lost; /* The chain that browsers get could not be read, so chains[0] is another one. */
+  int n_chains;           /* Otherwise chains[0] is what a browser gets, when there is one. */
   struct pqc_chain chains[PQC_MAX_CHAINS];
   time_t now;
 };
@@ -138,7 +140,7 @@ struct pqc_finding {
 };
 
 enum pqc_verdict {
-  PQC_INCONCLUSIVE,    /* Post-quantum key exchange was not seen, but can't be ruled out. */
+  PQC_INCONCLUSIVE,    /* Post-quantum key exchange can't be ruled out, or the certificates could not be read. */
   PQC_NOT_READY,       /* Traffic recorded today can be decrypted by a future quantum computer. */
   PQC_ACTION_REQUIRED, /* Post-quantum key exchange works, but something needs fixing now. */
   PQC_KEX_READY,       /* Key exchange done; authentication is still classical. */

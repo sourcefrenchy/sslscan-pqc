@@ -29,7 +29,7 @@ Traffic recorded today can be decrypted later, so key exchange comes first. This
 | `action-required` | Post-quantum key exchange works, but there is at least one FAIL finding, such as a P-256 CA key. |
 | `key-exchange-ready` | Nothing urgent is left. Certificates are still classical, as on every public site today. |
 | `post-quantum` | Key exchange and a full certificate chain are post-quantum. |
-| `inconclusive` | The server stopped answering (scan again with `--sleep=500`) or refused every connection, so nothing can be said about its key exchange. |
+| `inconclusive` | The server stopped answering (scan again with `--sleep=500`), refused every connection, or its certificates could not be read. |
 
 It also reports separately on published guidance: NCSC's post-quantum TLS profiles, hybrid key exchange as wanted by the EU, Germany's BSI and France's ANSSI, what Australia's ISM will still approve after 2030, NIST's approved post-quantum key establishment and signatures, Chrome's 15 March 2027 P-256 CA change, and NSA's CNSA 1.0 and CNSA 2.0. They differ: `X25519MLKEM768` meets NCSC's and NIST's, for example, but not CNSA 2.0, which needs pure ML-KEM-1024 and ML-DSA-87. The NIST results are about algorithms only; a scan can't tell whether the server uses a FIPS 140 validated module.
 

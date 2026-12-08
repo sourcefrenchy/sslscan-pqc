@@ -173,7 +173,7 @@ const char *pqc_verdict_id(enum pqc_verdict v) {
 
 const char *pqc_verdict_text(enum pqc_verdict v) {
   switch (v) {
-    case PQC_INCONCLUSIVE: return "INCONCLUSIVE - post-quantum key exchange could not be confirmed or ruled out";
+    case PQC_INCONCLUSIVE: return "INCONCLUSIVE - not enough could be checked; see the WARN items";
     case PQC_NOT_READY: return "NOT READY - traffic recorded today could be decrypted later";
     case PQC_ACTION_REQUIRED: return "ACTION REQUIRED - post-quantum key exchange works, but fix the FAIL items";
     case PQC_KEX_READY: return "KEY EXCHANGE READY - certificates are still classical";
@@ -286,6 +286,14 @@ static void no_certificate_seen(struct pqc_profile *p) {
   if (p->result == PQC_YES) {
     p->result = PQC_UNKNOWN;
     snprintf(p->missing, sizeof(p->missing), "no certificate could be read");
+  }
+}
+
+/* Nor if the connection that shows what the server prefers was lost. */
+static void session_seen(struct pqc_profile *p, const struct pqc_session *s) {
+  if (p->result == PQC_YES && s->unanswered) {
+    p->result = PQC_UNKNOWN;
+    snprintf(p->missing, sizeof(p->missing), "the server stopped answering");
   }
 }
 
@@ -458,6 +466,9 @@ static int assess_key_exchange(const struct pqc_facts *f, struct pqc_report *rep
   else if (f->browser_group != 0)
     add(rep, "pq-key-exchange", PQC_FAIL, "Enable X25519MLKEM768 and put it first. It is the hybrid that browsers offer.", SRC_CHROME,
         "Post-quantum groups are enabled, but a current browser still gets %s", pqc_group_name(f->browser_group));
+  else if (has_group(f, GROUP_X25519MLKEM768))
+    add(rep, "pq-key-exchange", PQC_WARN, "If browsers must connect, check that there is an RSA or ECDSA certificate and that they can use TLSv1.3.", NULL,
+        "Post-quantum key exchange works, but not for a client that offers exactly what a browser does");
   else
     add(rep, "pq-key-exchange", PQC_FAIL, "Enable X25519MLKEM768. It is the hybrid that browsers offer.", SRC_CHROME,
         "Post-quantum groups are enabled, but none that a current browser offers over TLSv1.3");
@@ -477,7 +488,10 @@ static void assess_chrome_deadline(const struct pqc_facts *f, struct pqc_report 
   const struct pqc_cert *ca = find_p256_ca(main_chain);
   long days = (long)((PQC_CHROME_P256_DEADLINE - f->now) / 86400);
 
-  if (ca && main_chain->trusted) {
+  if (f->browser_chain_lost) {
+    rep->chrome2027.result = PQC_UNKNOWN;
+    snprintf(rep->chrome2027.missing, sizeof(rep->chrome2027.missing), "the server stopped answering");
+  } else if (ca && main_chain->trusted) {
     time_t expiry = main_chain->certs[0].not_after;
     miss(&rep->chrome2027, "a CA without a P-256 key");
     if (expiry != 0 && expiry < PQC_CHROME_P256_DEADLINE)
@@ -499,7 +513,7 @@ static void assess_chrome_deadline(const struct pqc_facts *f, struct pqc_report 
         "The chain is incomplete, so the CA keys could not all be checked");
   }
 
-  for (int i = 1; i < f->n_chains; i++) {
+  for (int i = f->browser_chain_lost ? 0 : 1; i < f->n_chains; i++) {
     ca = find_p256_ca(&f->chains[i]);
     if (ca)
       add(rep, "p256-ca-alternate", PQC_WARN, "Replace this certificate too, or remove it.", SRC_CHROME,
@@ -572,7 +586,9 @@ static void assess_asd(const struct pqc_facts *f, struct pqc_profile *p) {
     no_certificate_seen(p);
     return;
   }
-  if (!s->connected || !chain_is_mldsa87(&f->chains[s->chain]))
+  if (s->unanswered)
+    session_seen(p, s);
+  else if (!s->connected || !chain_is_mldsa87(&f->chains[s->chain]))
     miss(p, "ML-DSA-87 certificate chain");
   else
     chain_seen(p, &f->chains[s->chain]);
@@ -593,7 +609,7 @@ static void assess_nist(const struct pqc_facts *f, struct pqc_report *rep) {
       pq = 1;
       pq_complete |= chain_is_complete(&f->chains[i]);
     }
-  if (f->n_chains == 0 || (pq && !pq_complete))
+  if (f->n_chains == 0 || (pq && !pq_complete) || (!pq && f->cnsa2.unanswered))
     rep->nist_sig.result = PQC_UNKNOWN;
   else if (!pq)
     miss(&rep->nist_sig, "ML-DSA or SLH-DSA certificate chain");
@@ -614,6 +630,8 @@ static void assess_cnsa1_session(const struct pqc_session *s, int tls13, struct 
   int cipher_ok, kex_ok = s->group == GROUP_SECP384R1 || s->group == GROUP_FFDHE3072 || s->group == GROUP_FFDHE4096 || s->dh_bits >= 3072;
   int rsa_transport = !tls13 && s->cipher == 0x009d;
 
+  if (s->unanswered)
+    return;
   if (!s->connected) {
     snprintf(text, sizeof(text), "CNSA 1.0 algorithms on %s", on);
     miss(p, text);
@@ -671,6 +689,8 @@ static void assess_cnsa1(const struct pqc_facts *f, struct pqc_profile *p) {
   for (int i = 0; i < 2; i++)
     if (sessions[i] && sessions[i]->connected)
       chain_seen(p, &f->chains[sessions[i]->chain]);
+    else if (sessions[i])
+      session_seen(p, sessions[i]);
 }
 
 /* draft-becker-cnsa2-tls-profile for the connection, draft-jenkins-cnsa2-pkix-profile for the certificates. */
@@ -686,7 +706,7 @@ static void assess_cnsa2(const struct pqc_facts *f, struct pqc_profile *p) {
   if (s->connected && s->cipher != 0x1302)
     miss(p, "AES-256-GCM preferred");
 
-  if (f->n_chains > 0 && !s->connected)
+  if (f->n_chains > 0 && !s->connected && !s->unanswered)
     miss(p, "ML-DSA-87 certificate chain");
   else if (s->connected) {
     const struct pqc_chain *ch = &f->chains[s->chain];
@@ -717,6 +737,9 @@ static void assess_cnsa2(const struct pqc_facts *f, struct pqc_profile *p) {
     no_certificate_seen(p);
   else if (s->connected)
     chain_seen(p, &f->chains[s->chain]);
+  session_seen(p, s);
+  if (f->tls12)
+    session_seen(p, &f->cnsa1_tls12);
 }
 
 void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
@@ -774,6 +797,8 @@ void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
     rep->verdict = PQC_NOT_READY;
   else if (failed)
     rep->verdict = PQC_ACTION_REQUIRED;
+  else if (f->n_chains == 0 || f->browser_chain_lost)
+    rep->verdict = PQC_INCONCLUSIVE;
   else
     rep->verdict = full ? PQC_FULL : PQC_KEX_READY;
 }

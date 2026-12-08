@@ -5,6 +5,8 @@ usage: faulty_proxy.py LISTEN_PORT SERVER_PORT FAULT [NUMBER]
   drop-big N   ignore connections whose first message is longer than N bytes
   limit N      close every connection after the first N
   silent N     stop answering after the first N connections
+  drop-full N  close the first N connections that go past the ServerHello (0: all of them)
+  wrong-cipher answer TLSv1.2 offers without AES-GCM with a suite that wasn't offered
   hang-up      close the connection where the server would send an alert
   none         no fault
 Prints the number of connections when it is terminated.
@@ -16,7 +18,7 @@ import threading
 
 listen_port, server_port, fault = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 number = int(sys.argv[4]) if len(sys.argv) > 4 else 0
-count = 0
+count = full = 0
 
 
 def stop(*_):
@@ -36,7 +38,14 @@ def copy(src, dst):
         pass
 
 
+def wrong_server_hello():
+    body = b"\x03\x03" + b"r" * 32 + b"\x00" + b"\xc0\x2f" + b"\x00"  # ECDHE-RSA-AES128-GCM-SHA256
+    message = b"\x02" + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x03" + len(message).to_bytes(2, "big") + message
+
+
 def handle(client, index):
+    global full
     with client:
         if fault == "limit" and index > number:
             return
@@ -50,6 +59,13 @@ def handle(client, index):
             if (fault == "drop-big" and len(first) > number) or (fault == "silent" and index > number):
                 while client.recv(65536):
                     pass
+                return
+            if fault == "drop-full" and b"\x00\x16\x00\x00" in first:  # Only OpenSSL's hello has encrypt_then_mac.
+                full += 1
+                if number == 0 or full <= number:
+                    return
+            if fault == "wrong-cipher" and b"\xc0\x2f" not in first and b"\x00\x2b\x00" not in first:
+                client.sendall(wrong_server_hello())
                 return
             with socket.create_connection(("localhost", server_port)) as server:
                 server.sendall(first)

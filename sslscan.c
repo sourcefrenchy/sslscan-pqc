@@ -58,6 +58,8 @@
 
     // There is no snprintf(), but _snprintf() instead.
     #define snprintf _snprintf
+    #define strcasecmp _stricmp
+    #define strncasecmp _strnicmp
 
     // Calling close() on a socket descriptor instead of closesocket() causes
     // a crash!
@@ -6448,8 +6450,10 @@ static int pqcAppendKeyShare(bs *out, uint16_t group) {
 
 #ifdef _WIN32
 #define SOCK_RESET WSAECONNRESET
+#define SOCK_PIPE WSAECONNABORTED
 #else
 #define SOCK_RESET ECONNRESET
+#define SOCK_PIPE EPIPE
 #endif
 
 /* A ClientHello to send.  The lists are in order of preference. */
@@ -6460,9 +6464,51 @@ struct pqc_hello {
   int tls12;  /* Accept TLSv1.2 too. */
   int tls13;
   int pad_to; /* Minimum size in bytes, or 0. */
+  int browser; /* Offer only the signature algorithms that browsers do. */
 };
 
 enum pqc_reply { PQC_ACCEPTED, PQC_REFUSED, PQC_CLOSED, PQC_SILENT };
+
+/* Reads from the socket until 'len' bytes have arrived.  The deadline stops a server that sends them one at a time. */
+static int pqcReadBytes(int s, unsigned char *buf, size_t len, time_t deadline) {
+  while (len > 0) {
+    int n = time(NULL) > deadline ? 0 : (int)recv(s, (char *)buf, len, 0);
+    if (n <= 0)
+      return false;
+    buf += n;
+    len -= n;
+  }
+  return true;
+}
+
+/* Reads a ServerHello into a single record.  With ML-KEM it is big enough for some servers to split it over several. */
+static bs *pqcReadServerHello(int s) {
+  const time_t deadline = time(NULL) + 10;
+  unsigned char header[5], payload[16384];
+  size_t wanted = 4;
+  bs *hello = NULL;
+
+  bs_new_size(&hello, 2048);
+  while (bs_get_len(hello) < 5 + wanted) {
+    if (!pqcReadBytes(s, header, sizeof(header), deadline))
+      goto err;
+    size_t len = (size_t)header[3] << 8 | header[4];
+    if (header[0] != 0x16 || len == 0 || len > sizeof(payload) || !pqcReadBytes(s, payload, len, deadline))
+      goto err;
+    if (bs_get_len(hello) == 0)
+      bs_append_bytes(hello, header, sizeof(header));
+    bs_append_bytes(hello, payload, len);
+    if (bs_get_len(hello) >= 9)
+      wanted = 4 + ((size_t)bs_get_byte(hello, 6) << 16 | (size_t)bs_get_byte(hello, 7) << 8 | bs_get_byte(hello, 8));
+    if (bs_get_byte(hello, 5) != 0x02 || wanted > 65536)
+      goto err;
+  }
+  return hello;
+
+ err:
+  bs_free(&hello);
+  return NULL;
+}
 
 /* Sends a ClientHello once and classifies the reply.  A connection that closes without a reply can be a refusal or a connection limit, so it is kept apart. */
 static enum pqc_reply pqcSendHello(struct sslCheckOptions *options, const struct pqc_hello *hello, struct pqc_server_hello *sh) {
@@ -6479,7 +6525,11 @@ static enum pqc_reply pqcSendHello(struct sslCheckOptions *options, const struct
       goto done;
     }
 
-  ext = makeTLSExtensions(options, 1);
+  ext = makeTLSExtensions(options, !hello->browser);
+  if (hello->browser) /* signature_algorithms, the same as in the "browsers" certificate offer. */
+    bs_append_bytes(ext, (unsigned char []) {
+      0x00, 0x0d, 0x00, 0x12, 0x00, 0x10,
+      0x04, 0x03, 0x08, 0x04, 0x04, 0x01, 0x05, 0x03, 0x08, 0x05, 0x05, 0x01, 0x08, 0x06, 0x06, 0x01}, 22);
   if (hello->tls13) {
     bs_append_ushort(ext, 0x002b); /* supported_versions */
     bs_append_ushort(ext, hello->tls12 ? 5 : 3);
@@ -6512,7 +6562,7 @@ static enum pqc_reply pqcSendHello(struct sslCheckOptions *options, const struct
   s = tcpConnect(options);
   if (s == 0)
     goto done;
-  if (send(s, bs_get_bytes(client_hello), bs_get_len(client_hello), 0) <= 0) {
+  if (send(s, (const char *)bs_get_bytes(client_hello), bs_get_len(client_hello), 0) <= 0) {
     ret = PQC_CLOSED;
     goto done;
   }
@@ -6528,8 +6578,15 @@ static enum pqc_reply pqcSendHello(struct sslCheckOptions *options, const struct
   ret = PQC_REFUSED;
   if (type != 0x16)
     goto done;
-  record = getServerHello(s);
+  record = pqcReadServerHello(s);
   if (record == NULL || !pqc_parse_server_hello(bs_get_bytes(record), bs_get_len(record), sh))
+    goto done;
+
+  /* Some servers answer with a cipher suite that wasn't offered when they support none that was. */
+  int offered = false;
+  for (size_t i = 0; i + 1 < bs_get_len(hello->ciphers); i += 2)
+    offered |= sh->cipher == (bs_get_byte(hello->ciphers, i) << 8 | bs_get_byte(hello->ciphers, i + 1));
+  if (!offered)
     goto done;
 
   if (!sh->is_tls13)
@@ -6745,10 +6802,11 @@ static void pqcDescribeSession(SSL *ssl, struct pqc_session *session) {
 }
 
 /* Completes a handshake with the given offer, and records the certificate chain that such a client gets unless its leaf was already recorded.  If 'session' is set, also records what the server chose. */
-static void pqcFetchChain(struct sslCheckOptions *options, const struct pqc_offer *offer, struct pqc_facts *facts, X509 **leaves, struct pqc_session *session) {
+static enum pqc_reply pqcFetchChainOnce(struct sslCheckOptions *options, const struct pqc_offer *offer, struct pqc_facts *facts, X509 **leaves, struct pqc_session *session) {
   SSL_CTX *ctx = NULL, *saved_ctx = options->ctx;
   SSL *ssl = NULL;
   int s = 0, index = 0;
+  enum pqc_reply reply = PQC_REFUSED;
 
   ctx = new_CTX(TLS_client_method());
   if (ctx == NULL || !SSL_CTX_set1_sigalgs_list(ctx, offer->sigalgs) || !SSL_CTX_set_cipher_list(ctx, offer->ciphers ? offer->ciphers : CIPHERSUITE_LIST_ALL) ||
@@ -6765,8 +6823,10 @@ static void pqcFetchChain(struct sslCheckOptions *options, const struct pqc_offe
     goto done;
 
   s = tcpConnect(options);
-  if (s == 0)
+  if (s == 0) {
+    reply = PQC_SILENT;
     goto done;
+  }
 
   ssl = new_SSL(ctx);
   if (ssl == NULL)
@@ -6774,11 +6834,22 @@ static void pqcFetchChain(struct sslCheckOptions *options, const struct pqc_offe
   SSL_set_fd(ssl, s);
   SSL_set_tlsext_host_name(ssl, options->sniname);
   SSL_set_options(ssl, SSL_OP_LEGACY_SERVER_CONNECT);
-  int connected = SSL_connect(ssl) == 1; /* If a client certificate is required this can fail, but by then we have the chain. */
+  ERR_clear_error();
+  int status = SSL_connect(ssl), socket_error = sock_errno;
+  int connected = status == 1; /* If a client certificate is required this can fail, but by then we have the chain. */
 
   X509 *leaf = SSL_get0_peer_certificate(ssl);
-  if (leaf == NULL)
+  if (leaf == NULL) {
+    int error = SSL_get_error(ssl, status);
+    if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE)
+      reply = PQC_SILENT;
+    else if (error == SSL_ERROR_SYSCALL)
+      reply = (socket_error == 0 || socket_error == SOCK_RESET || socket_error == SOCK_PIPE) ? PQC_CLOSED : PQC_SILENT;
+    else if (ERR_GET_REASON(ERR_peek_error()) == SSL_R_UNEXPECTED_EOF_WHILE_READING)
+      reply = PQC_CLOSED;
     goto done;
+  }
+  reply = PQC_ACCEPTED;
   while (index < facts->n_chains && X509_cmp(leaf, leaves[index]) != 0)
     index++;
 
@@ -6815,6 +6886,21 @@ static void pqcFetchChain(struct sslCheckOptions *options, const struct pqc_offe
     close(s);
   FREE_CTX(ctx);
   options->ctx = saved_ctx;
+  return reply;
+}
+
+/* The same, but tries again if the connection was lost. */
+static enum pqc_reply pqcFetchChain(struct sslCheckOptions *options, const struct pqc_offer *offer, struct pqc_facts *facts, X509 **leaves, struct pqc_session *session, struct pqc_tally *tally) {
+  enum pqc_reply reply = pqcFetchChainOnce(options, offer, facts, leaves, session);
+  if (reply == PQC_CLOSED || (reply == PQC_SILENT && tally->silent < 3)) {
+    SLEEPMS(250);
+    reply = pqcFetchChainOnce(options, offer, facts, leaves, session);
+  }
+  tally->closed += reply == PQC_CLOSED;
+  tally->silent += reply == PQC_SILENT;
+  if (session != NULL)
+    session->unanswered = reply == PQC_CLOSED || reply == PQC_SILENT;
+  return reply;
 }
 
 /* Asks for the HTTP headers of the front page, to find out which software or service has to be changed. */
@@ -6846,8 +6932,21 @@ static void pqcReadSoftware(struct sslCheckOptions *options, struct pqc_software
   int len = snprintf(request, sizeof(request), "HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: sslscan\r\nConnection: close\r\n\r\n", options->sniname);
   if (len >= (int)sizeof(request) || SSL_write(ssl, request, len) <= 0)
     goto done;
-  while (used < sizeof(buf) - 1) {
+
+  /* A server could send its reply one byte at a time, so don't rely on the socket's timeout. */
+  const time_t deadline = time(NULL) + 5;
+  BIO_socket_nbio(s, 1);
+  while (used < sizeof(buf) - 1 && time(NULL) <= deadline) {
     int n = SSL_read(ssl, buf + used, (int)(sizeof(buf) - 1 - used));
+    if (n <= 0 && SSL_get_error(ssl, n) == SSL_ERROR_WANT_READ) {
+      struct timeval wait = {1, 0};
+      fd_set fds;
+      FD_ZERO(&fds);
+      FD_SET(s, &fds);
+      if (select(s + 1, &fds, NULL, NULL, &wait) < 0)
+        break;
+      continue;
+    }
     if (n <= 0)
       break;
     used += n;
@@ -6977,7 +7076,7 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
     printf("What a browser gets from each address:\n");
   for (int i = 0; i < facts->n_addresses; i++) {
     const struct pqc_address *a = &facts->addresses[i];
-    const char *got = !a->answered ? "no answer" : a->group ? pqc_group_name(a->group) : "no TLSv1.3";
+    const char *got = !a->answered ? "no connection" : a->group ? pqc_group_name(a->group) : "no TLSv1.3";
     printf("  %-40s %s%s%s\n", a->ip, pqc_group_is_standard_pq(a->group) ? COL_GREEN : "", got, RESET);
     printf_xml("   <pqc-address ip=\"%s\" answered=\"%d\" group=\"%s\" />\n", a->ip, a->answered, pqc_group_name(a->group));
   }
@@ -7089,8 +7188,8 @@ int testPQC(struct sslCheckOptions *options) {
   static const uint16_t browser_suites[] = {0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035};
   for (int i = 0; i < COUNT(browser_suites); i++)
     bs_append_ushort(browser_ciphers, browser_suites[i]);
-  const struct pqc_hello browser = {browser_groups, browser_shares, COUNT(browser_groups), COUNT(browser_shares), browser_ciphers, true, true, 1600};
-  const struct pqc_hello without_pq = {browser_groups + 1, browser_shares + 1, COUNT(browser_groups) - 1, COUNT(browser_shares) - 1, browser_ciphers, true, true, 0};
+  const struct pqc_hello browser = {browser_groups, browser_shares, COUNT(browser_groups), COUNT(browser_shares), browser_ciphers, true, true, 1600, true};
+  const struct pqc_hello without_pq = {browser_groups + 1, browser_shares + 1, COUNT(browser_groups) - 1, COUNT(browser_shares) - 1, browser_ciphers, true, true, 0, true};
 
   struct pqc_tally browser_tally = {0, 0};
   int browser_answered = pqcProbe(options, &browser, &browser_tally, &sh);
@@ -7111,12 +7210,12 @@ int testPQC(struct sslCheckOptions *options) {
 
   if (facts->tls13) {
     for (int i = 0; i < COUNT(all_groups); i++) {
-      const struct pqc_hello one = {&all_groups[i], &all_groups[i], 1, 1, tls13_ciphers, false, true, 0};
+      const struct pqc_hello one = {&all_groups[i], &all_groups[i], 1, 1, tls13_ciphers, false, true, 0, false};
       if ((pqcProbe(options, &one, &tally, &sh) && !sh.is_hrr) || all_groups[i] == facts->browser_group)
         facts->groups[facts->n_groups++] = all_groups[i];
     }
 
-    const struct pqc_hello reversed = {reversed_groups, reversed_shares, COUNT(reversed_groups), COUNT(reversed_shares), tls13_ciphers, false, true, 0};
+    const struct pqc_hello reversed = {reversed_groups, reversed_shares, COUNT(reversed_groups), COUNT(reversed_shares), tls13_ciphers, false, true, 0, false};
     if (pqcProbe(options, &reversed, &tally, &sh))
       facts->reversed_group = sh.group;
 
@@ -7124,7 +7223,7 @@ int testPQC(struct sslCheckOptions *options) {
     if (facts->n_groups > 0) {
       bs_new(&ciphers);
       bs_append_ushort(ciphers, 0x1303); /* TLS_CHACHA20_POLY1305_SHA256 */
-      const struct pqc_hello chacha = {facts->groups, facts->groups, 1, 1, ciphers, false, true, 0};
+      const struct pqc_hello chacha = {facts->groups, facts->groups, 1, 1, ciphers, false, true, 0, false};
       facts->chacha20 = pqcProbe(options, &chacha, &tally, &sh) && sh.cipher == 0x1303;
       bs_free(&ciphers);
     }
@@ -7133,7 +7232,7 @@ int testPQC(struct sslCheckOptions *options) {
   if (facts->tls10 || facts->tls11 || facts->tls12) {
     static const char *const broken[] = {"_NULL_", "EXPORT", "RC4", "DES"}, *const rsa[] = {"TLS_RSA_WITH_AES"}, *const dhe[] = {"TLS_DHE_RSA_WITH_AES", "TLS_DHE_RSA_WITH_CHACHA20"};
     /* A server needs a group it knows to choose an ECDHE suite. */
-    struct pqc_hello old = {browser_groups + 1, NULL, COUNT(browser_groups) - 1, 0, NULL, true, false, 0};
+    struct pqc_hello old = {browser_groups + 1, NULL, COUNT(browser_groups) - 1, 0, NULL, true, false, 0, false};
     old.ciphers = ciphers = pqcCiphersNamed(broken, COUNT(broken));
     if (pqcProbe(options, &old, &tally, &sh))
       for (size_t i = 0; i < sizeof(missing_ciphersuites) / sizeof(missing_ciphersuites[0]); i++)
@@ -7150,31 +7249,28 @@ int testPQC(struct sslCheckOptions *options) {
     }
   }
 
-  /* Some servers refuse by closing the connection.  If the server still talks to an ordinary client, that is what happened. */
-  facts->unanswered = tally.silent;
-  if (tally.closed > 0) {
-    struct pqc_tally last = {0, 0};
-    if (!pqcProbe(options, browser_answered ? &browser : &without_pq, &last, &sh) && last.closed + last.silent > 0)
-      facts->unanswered += tally.closed;
-  }
-
   pqcCheckAddresses(options, &browser, browser_answered, facts);
   if (!options->rdp && !options->starttls_ftp && !options->starttls_imap && !options->starttls_irc && !options->starttls_ldap && !options->starttls_pop3 &&
       !options->starttls_smtp && !options->starttls_mysql && !options->starttls_xmpp && !options->starttls_psql)
     pqcReadSoftware(options, &facts->software);
   bs_free(&tls13_ciphers);
-  bs_free(&browser_ciphers);
 
   /* Servers can hold several certificates and choose by the client's signature algorithms. */
 #define SIGALGS_CNSA1 "ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384"
-#define SIGALGS_OTHER "ecdsa_secp521r1_sha512:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256"
+#define SIGALGS_RARE "ed25519:ed448:rsa_pss_pss_sha256:rsa_pss_pss_sha384:rsa_pss_pss_sha512"
+#define SIGALGS_OTHER "ecdsa_secp521r1_sha512:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:" SIGALGS_RARE
   static const struct pqc_offer offers[] = {
     {.label = "browsers", .sigalgs = "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha512"},
     {.label = "ML-DSA clients", .sigalgs = "mldsa87:mldsa65:mldsa44"},
     {.label = "ECDSA-only clients", .sigalgs = "ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512"},
-    {.label = "RSA-only clients", .sigalgs = "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512"}};
-  for (int i = 0; i < COUNT(offers); i++)
-    pqcFetchChain(options, &offers[i], facts, leaves, NULL);
+    {.label = "RSA-only clients", .sigalgs = "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha256:rsa_pkcs1_sha384:rsa_pkcs1_sha512"},
+    {.label = "EdDSA and RSA-PSS clients", .sigalgs = SIGALGS_RARE}};
+  for (int i = 0; i < COUNT(offers); i++) {
+    enum pqc_reply reply = pqcFetchChain(options, &offers[i], facts, leaves, NULL, &tally);
+    /* The server did accept a browser's offer before, so this can't be its way to refuse. */
+    if (i == 0 && browser_answered && (reply == PQC_CLOSED || reply == PQC_SILENT))
+      facts->browser_chain_lost = true;
+  }
 
   /* CNSA algorithms have to be chosen when a client prefers them, not just be available, so offer them first with others behind them. */
   static const struct pqc_offer cnsa1_tls13 = {
@@ -7187,15 +7283,28 @@ int testPQC(struct sslCheckOptions *options) {
     "CNSA 2.0 clients", "mldsa87:mldsa65:mldsa44:" SIGALGS_CNSA1 ":" SIGALGS_OTHER, "MLKEM1024:SecP384r1MLKEM1024:X25519MLKEM768:P-384:X25519:P-256", NULL,
     "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256", TLS1_3_VERSION};
   if (facts->tls13) {
-    pqcFetchChain(options, &cnsa2, facts, leaves, &facts->cnsa2);
-    pqcFetchChain(options, &cnsa1_tls13, facts, leaves, &facts->cnsa1_tls13);
+    pqcFetchChain(options, &cnsa2, facts, leaves, &facts->cnsa2, &tally);
+    pqcFetchChain(options, &cnsa1_tls13, facts, leaves, &facts->cnsa1_tls13, &tally);
   }
   static const struct pqc_offer p256_tls12 = {
     "TLSv1.2 clients", SIGALGS_CNSA1 ":" SIGALGS_OTHER, "P-256:X25519:P-384", "ECDHE+AESGCM:ECDHE", NULL, TLS1_2_VERSION};
   if (facts->tls12) {
-    pqcFetchChain(options, &cnsa1_tls12, facts, leaves, &facts->cnsa1_tls12);
-    pqcFetchChain(options, &p256_tls12, facts, leaves, &facts->p256_tls12);
+    pqcFetchChain(options, &cnsa1_tls12, facts, leaves, &facts->cnsa1_tls12, &tally);
+    pqcFetchChain(options, &p256_tls12, facts, leaves, &facts->p256_tls12, &tally);
   }
+
+  /* Some servers refuse by closing the connection.  If the server still talks to an ordinary client, that is what happened. */
+  int still_talks = true;
+  if (tally.closed > 0) {
+    struct pqc_tally last = {0, 0};
+    still_talks = pqcProbe(options, browser_answered ? &browser : &without_pq, &last, &sh) || last.closed + last.silent == 0;
+  }
+  facts->unanswered = tally.silent + (still_talks ? 0 : tally.closed);
+  if (facts->browser_chain_lost && facts->unanswered == 0)
+    facts->unanswered = 1;
+  if (facts->unanswered == 0)
+    facts->cnsa2.unanswered = facts->cnsa1_tls13.unanswered = facts->cnsa1_tls12.unanswered = false;
+  bs_free(&browser_ciphers);
 
   options->connect_timeout = saved_timeout;
   pqc_assess(facts, report);

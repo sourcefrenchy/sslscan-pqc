@@ -388,6 +388,8 @@ static void test_no_certificate(void) {
   pqc_assess(&f, &r);
   CHECK(r.chrome2027.result == PQC_UNKNOWN);
   CHECK(r.cnsa2.result == PQC_NO);
+  CHECK(r.verdict == PQC_INCONCLUSIVE); /* Not "certificates are still classical": nobody has seen them. */
+  CHECK(r.ncsc.result == PQC_YES);
 }
 
 static size_t make_hello(unsigned char *b, int hrr) {
@@ -576,6 +578,28 @@ static void test_http_headers(void) {
   CHECK(severity(&r, "old-openssl") == -1);
 }
 
+static void test_lost_connections(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.unanswered = 1;
+  f.cnsa1_tls13 = (struct pqc_session){.unanswered = 1};
+  pqc_assess(&f, &r);
+  CHECK(r.cnsa1.result == PQC_UNKNOWN);
+  CHECK(strcmp(r.cnsa1.missing, "the server stopped answering") == 0);
+  f.cnsa1_tls12.cipher = 0xc02b; /* Known to be wrong, whatever the lost connection would have shown. */
+  pqc_assess(&f, &r);
+  CHECK(r.cnsa1.result == PQC_NO);
+
+  f = good_site();
+  f.unanswered = f.browser_chain_lost = 1;
+  f.chains[0].certs[1] = cert("WE1", PQC_KEY_EC, 256, 384, 0);
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_INCONCLUSIVE);
+  CHECK(r.chrome2027.result == PQC_UNKNOWN);
+  CHECK(severity(&r, "p256-ca") == -1);
+  CHECK(severity(&r, "p256-ca-alternate") == PQC_WARN);
+}
+
 /* Every handshake was refused, but by a server that is there: that says nothing about its key exchange. */
 static void test_nothing_negotiated(void) {
   struct pqc_facts f;
@@ -670,6 +694,7 @@ int main(void) {
   test_weak_today();
   test_eu();
   test_http_headers();
+  test_lost_connections();
   test_nothing_negotiated();
   test_tls12();
   test_asd();

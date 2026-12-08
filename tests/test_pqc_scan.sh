@@ -91,6 +91,7 @@ pki p521 "$P384" "$P384" "-algorithm EC -pkeyopt ec_paramgen_curve:P-521"
 LEAF_USAGE=digitalSignature,keyAgreement pki usage "$P384" "$P384" "$P384"
 pki p256int "$P384" "$P256" "$P384"
 pki rsa "$RSA3072" "$RSA3072" "$RSA3072"
+pki ed25519 "$P384" "$P384" "-algorithm ED25519"
 pki mldsa "$MLDSA87" "$MLDSA87" "$MLDSA87"
 chain() { echo "-cert $DIR/$1.crt -key $DIR/$1.key -cert_chain $DIR/$1-int.crt"; }
 
@@ -210,6 +211,32 @@ scan_faulty "refuses by hanging up" hang-up $(chain p384) -groups X25519:P-384
 expect 'verdict="not-ready"' 'id="pq-key-exchange" severity="fail"'
 refuse 'id="incomplete"' 'id="browser-offer-fails"'
 
+scan "ServerHello split over several records" "$DIR/p384-root.crt" $(chain p384) -max_send_frag 512 -groups X25519MLKEM768:SecP384r1MLKEM1024:P-384
+expect 'verdict="key-exchange-ready" browser-group="X25519MLKEM768"' 'name="SecP384r1MLKEM1024" kind="hybrid"'
+refuse 'id="browser-offer-fails"'
+
+# Three full connections come before it: the checks for TLSv1.0 and TLSv1.1, and the HTTP request.
+scan_faulty "one lost certificate is fetched again" "drop-full 4" $(chain p384)
+expect 'verdict="key-exchange-ready"' 'client="browsers"'
+refuse 'id="incomplete"'
+
+scan_faulty "certificates can't be fetched" "drop-full 0" $(chain p384)
+expect 'verdict="inconclusive" browser-group="X25519MLKEM768"' 'id="incomplete" severity="warn"' 'id="ncsc-pq-tls13" met="yes"' 'id="nist-signatures" met="unknown"'
+
+# Another chain must not be taken for the one that browsers get.
+scan_faulty "the browser's certificate is lost" "drop-full 5" $(chain rsa) -dcert "$DIR/p256int.crt" -dkey "$DIR/p256int.key" -dcert_chain "$DIR/p256int-int.crt"
+expect 'verdict="inconclusive"' 'id="chrome-2027-03-15" met="unknown"' 'id="p256-ca-alternate" severity="warn"'
+
+scan_faulty "answers with a cipher that wasn't offered" wrong-cipher $(chain rsa) -cipher ECDHE+AESGCM
+refuse 'id="broken-ciphers"' 'id="obsolete-key-exchange"'
+
+scan "Ed25519 certificate only" "$DIR/ed25519-root.crt" $(chain ed25519)
+expect 'client="EdDSA and RSA-PSS clients" trusted="1"' 'id="nist-signatures" met="no"' 'id="cnsa-1.0" met="no"' 'id="pq-key-exchange" severity="warn"'
+refuse 'id="certificate"'
+
+scan "post-quantum certificates only, P-384 accepted" "$DIR/mldsa-root.crt" $(chain mldsa) -tls1_3 -groups MLKEM1024:P-384
+expect 'verdict="post-quantum" browser-group="none"' 'id="pq-key-exchange" severity="info"'
+
 # The same name and port, but a different server on IPv4 and IPv6.
 NAME="addresses differ"
 PORT=$((PORT + 1))
@@ -227,6 +254,16 @@ sleep 1
 run "$DIR/p384-root.crt" --sni-name=localhost "127.0.0.1:$PORT"
 expect 'id="platform" severity="info"' 'server="cloudflare &lt;&quot;&amp;&gt;"'
 kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; SERVER=
+
+NAME="endless HTTP reply"
+PORT=$((PORT + 1))
+python3 tests/http_server.py "$PORT" "$DIR/p384.crt" "$DIR/p384.key" x slow & SERVER=$!
+sleep 1
+start=$SECONDS
+run "$DIR/p384-root.crt" --sni-name=localhost "127.0.0.1:$PORT" & EXTRA=$!
+while kill -0 $EXTRA 2>/dev/null && [ $((SECONDS - start)) -lt 60 ]; do sleep 1; done
+if kill -0 $EXTRA 2>/dev/null; then echo "FAILED $NAME: still running after 60 seconds"; failures=$((failures + 1)); pkill -P $EXTRA; fi
+kill $SERVER 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
 
 [ "$failures" -eq 0 ] && echo "test_pqc_scan: all tests passed"
 exit $((failures != 0))
