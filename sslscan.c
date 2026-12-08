@@ -2130,6 +2130,15 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                                             }
                                             break;
                                         default:
+                                            {
+                                                const char *type = EVP_PKEY_get0_type_name(publicKey);
+                                                if (type != NULL && (strncmp(type, "ML-DSA-", 7) == 0 || strncmp(type, "SLH-DSA-", 8) == 0))
+                                                {
+                                                    printf("Post-Quantum Key:    %s%s%s\n\n", COL_GREEN, type, RESET);
+                                                    printf_xml("   <pk error=\"false\" type=\"%s\" />\n", type);
+                                                    break;
+                                                }
+                                            }
                                             printf("    Public Key: Unknown\n");
                                             printf_xml("   <pk error=\"true\" type=\"unknown\" />\n");
                                             break;
@@ -5271,8 +5280,8 @@ bs *makeTLSExtensions(struct sslCheckOptions *options, unsigned int include_sign
     /* Extension: signature_algorithms */
     bs_append_bytes(tls_extensions, (unsigned char []) {
       0x00, 0x0d, // Extension: signature_algorithms (13)
-      0x00, 0x30, // Extension Length (48)
-      0x00, 0x2e, // Signature Hash Algorithms Length (46)
+      0x00, 0x36, // Extension Length (54)
+      0x00, 0x34, // Signature Hash Algorithms Length (52)
       0x08, 0x04, // rsa_pss_rsae_sha256
       0x08, 0x05, // rsa_pss_rsae_sha384
       0x08, 0x06, // rsa_pss_rsae_sha512
@@ -5296,7 +5305,10 @@ bs *makeTLSExtensions(struct sslCheckOptions *options, unsigned int include_sign
       0x02, 0x01, // rsa_pkcs1_sha1
       0x02, 0x02, // SHA1 DSA
       0x02, 0x03, // ecdsa_sha1
-    }, 52);
+      0x09, 0x04, // mldsa44
+      0x09, 0x05, // mldsa65
+      0x09, 0x06, // mldsa87
+    }, 58);
   }
 
   /* Set the extension length. */
@@ -6210,6 +6222,9 @@ int testSignatureAlgorithms(struct sslCheckOptions *options) {
     {0x0809, "rsa_pss_pss_sha256", COL_PLAIN},
     {0x080a, "rsa_pss_pss_sha384", COL_PLAIN},
     {0x080b, "rsa_pss_pss_sha512", COL_PLAIN},
+    {0x0904, "mldsa44", COL_GREEN},
+    {0x0905, "mldsa65", COL_GREEN},
+    {0x0906, "mldsa87", COL_GREEN},
   };
 
   unsigned int printed_header = 0;
