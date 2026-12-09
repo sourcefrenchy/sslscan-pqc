@@ -3995,7 +3995,10 @@ static void testTarget(struct sslCheckOptions *options) {
   }
   if (testConnection(options)) {
     json_add_bool(options->json, "connected", true);
-    testHost(options);
+    if (options->ssh)
+      testSSH(options);
+    else
+      testHost(options);
   } else if (options->gate != NULL && (options->gate->unreachable || (options->gate->verdicts & (1u << PQC_INCONCLUSIVE))))
     gateFailed(options, "could not connect");
   jsonWriteHost(options);
@@ -4382,6 +4385,10 @@ int main(int argc, char *argv[])
         else if (strcmp("--rdp", argv[argLoop]) == 0)
             options->rdp = 1;
 
+        // Assess SSH key exchange and host keys instead of TLS
+        else if (strcmp("--ssh", argv[argLoop]) == 0)
+            options->ssh = options->ssh_all = true;
+
         // IPv4 only
         else if ((strcmp("--ipv4", argv[argLoop]) == 0) || (strcmp("-4", argv[argLoop]) == 0))
             options->ipv6 = false;
@@ -4490,6 +4497,8 @@ int main(int argc, char *argv[])
                     options->port = 5432;
                 else if (options->rdp)
                     options->port = 3389;
+                else if (options->ssh)
+                    options->port = 22;
                 else
                     options->port = 443;
             }
@@ -4512,9 +4521,20 @@ int main(int argc, char *argv[])
             printf_error("No host given. See %s --help.", argv[0]);
         exit(1);
     }
-    if (options->gate != NULL && pqc_gate_needs_pqc(options->gate) && !options->pqc && mode != mode_help && mode != mode_version)
+    if (options->gate != NULL && pqc_gate_needs_pqc(options->gate) && !options->pqc && !options->ssh && mode != mode_help && mode != mode_version)
     {
-        printf_error("These --fail-on conditions need --pqc; only 'unreachable' works without it.");
+        printf_error("These --fail-on conditions need --pqc or --ssh; only 'unreachable' works without them.");
+        exit(1);
+    }
+    if (options->gate != NULL && options->gate->n_profiles > 0 && options->ssh && mode != mode_help && mode != mode_version)
+    {
+        printf_error("--fail-on: guidance ids such as cnsa-2.0 only apply to TLS, not to --ssh.");
+        exit(1);
+    }
+    if (options->ssh && (options->starttls_ftp || options->starttls_imap || options->starttls_irc || options->starttls_ldap || options->starttls_pop3 ||
+        options->starttls_smtp || options->starttls_mysql || options->starttls_xmpp || options->starttls_psql || options->rdp))
+    {
+        printf_error("--ssh can't be combined with --rdp or STARTTLS.");
         exit(1);
     }
     if (jsonPath != NULL && xmlArg > 0 && strcmp(jsonPath, argv[xmlArg] + 6) == 0 && mode != mode_help)
@@ -4632,6 +4652,8 @@ int main(int argc, char *argv[])
             printf("  %s--xml=<file>%s         Output results to an XML file. Use - for STDOUT.\n", COL_GREEN, RESET);
             printf("  %s--json%s               Output results as JSON to STDOUT\n", COL_GREEN, RESET);
             printf("  %s--json=<file>%s        Output results to a JSON file\n", COL_GREEN, RESET);
+            printf("  %s--ssh%s                Assess SSH post-quantum readiness instead of TLS (port 22).\n", COL_GREEN, RESET);
+            printf("                       In a --targets file, ssh://host[:port] does this for one line\n");
             printf("  %s--fail-on=<list>%s     Exit with code 3 if a host meets any of these conditions:\n", COL_GREEN, RESET);
             printf("                       unreachable, and with --pqc: not-ready, action-required,\n");
             printf("                       not-post-quantum, inconclusive, fail, warn, a guidance id\n");
@@ -4676,6 +4698,13 @@ int main(int argc, char *argv[])
                                     memmove(line, line + 8, (strlen(line) - 8));
                                     memset(line + (strlen(line) - 8), 0, 8);
                                 }
+                                // ssh:// makes this one target an SSH server
+                                options->ssh = options->ssh_all;
+                                if (strncmp(line, "ssh://", 6) == 0)
+                                {
+                                    memmove(line, line + 6, strlen(line) - 5);
+                                    options->ssh = true;
+                                }
                                 // Get host...
                                 tempInt = 0;
                                 while ((line[tempInt] != 0) && (line[tempInt] != ':'))
@@ -4705,10 +4734,10 @@ int main(int argc, char *argv[])
                                         options->port = port;
                                     }
                                 }
-                                // Otherwise assume 443
+                                // Otherwise assume 443, or 22 for SSH
                                 else
                                 {
-                                    options->port = 443;
+                                    options->port = options->ssh ? 22 : 443;
                                 }
 
                                 // Test the host...
@@ -7468,6 +7497,36 @@ static void pqcPrintProfile(struct sslCheckOptions *options, struct json *profil
   json_add_string(profile, "missing", p->missing[0] ? p->missing : NULL);
 }
 
+/* Prints the findings, and adds them to the XML and to the JSON object 'parent'. */
+static void pqcPrintFindings(struct sslCheckOptions *options, struct json *parent, const struct pqc_report *report) {
+  json_add_array(parent, "findings");
+  printf("\nFindings:\n");
+  for (int i = 0; i < report->n_findings; i++) {
+    const struct pqc_finding *f = &report->findings[i];
+    static const char *tags[] = {"PASS", "INFO", "WARN", "FAIL"};
+    const char *colors[] = {COL_GREEN, COL_BLUE, COL_YELLOW, COL_RED};
+    printf("  %s[%s]%s %s\n", colors[f->severity], tags[f->severity], RESET, f->text);
+    if (f->action) {
+      printf("         -> %s%s%s%s\n", f->action, f->source ? " [" : "", f->source ? f->source : "", f->source ? "]" : "");
+    }
+    if (options->xmlOutput) {
+      fprintf(options->xmlOutput, "   <finding id=\"%s\" severity=\"%s\" text=\"", f->id, pqc_severity_id(f->severity));
+      pqcXmlText(options->xmlOutput, f->text);
+      fprintf(options->xmlOutput, "\" action=\"");
+      pqcXmlText(options->xmlOutput, f->action ? f->action : "");
+      fprintf(options->xmlOutput, "\" source=\"");
+      pqcXmlText(options->xmlOutput, f->source ? f->source : "");
+      fprintf(options->xmlOutput, "\" />\n");
+    }
+    struct json *finding = json_add_item(parent, "findings");
+    json_add_string(finding, "id", f->id);
+    json_add_string(finding, "severity", pqc_severity_id(f->severity));
+    json_add_string(finding, "text", f->text);
+    json_add_string(finding, "action", f->action);
+    json_add_string(finding, "source", f->source);
+  }
+}
+
 static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_facts *facts, const struct pqc_report *report) {
   printf("\n  %sPost-Quantum Readiness:%s\n", COL_BLUE, RESET);
   printf_xml("  <pqc verdict=\"%s\" browser-group=\"%s\">\n", pqc_verdict_id(report->verdict), pqc_group_name(facts->browser_group));
@@ -7544,31 +7603,7 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
     printf_xml("   </pqc-chain>\n");
   }
 
-  printf("\nFindings:\n");
-  for (int i = 0; i < report->n_findings; i++) {
-    const struct pqc_finding *f = &report->findings[i];
-    static const char *tags[] = {"PASS", "INFO", "WARN", "FAIL"};
-    const char *colors[] = {COL_GREEN, COL_BLUE, COL_YELLOW, COL_RED};
-    printf("  %s[%s]%s %s\n", colors[f->severity], tags[f->severity], RESET, f->text);
-    if (f->action) {
-      printf("         -> %s%s%s%s\n", f->action, f->source ? " [" : "", f->source ? f->source : "", f->source ? "]" : "");
-    }
-    if (options->xmlOutput) {
-      fprintf(options->xmlOutput, "   <finding id=\"%s\" severity=\"%s\" text=\"", f->id, pqc_severity_id(f->severity));
-      pqcXmlText(options->xmlOutput, f->text);
-      fprintf(options->xmlOutput, "\" action=\"");
-      pqcXmlText(options->xmlOutput, f->action ? f->action : "");
-      fprintf(options->xmlOutput, "\" source=\"");
-      pqcXmlText(options->xmlOutput, f->source ? f->source : "");
-      fprintf(options->xmlOutput, "\" />\n");
-    }
-    struct json *finding = json_add_item(pqc, "findings");
-    json_add_string(finding, "id", f->id);
-    json_add_string(finding, "severity", pqc_severity_id(f->severity));
-    json_add_string(finding, "text", f->text);
-    json_add_string(finding, "action", f->action);
-    json_add_string(finding, "source", f->source);
-  }
+  pqcPrintFindings(options, pqc, report);
 
   struct json *profiles = json_add_object(pqc, "profiles");
   printf("\nMeets published guidance:\n");
@@ -7771,6 +7806,145 @@ int testPQC(struct sslCheckOptions *options) {
   for (int i = 0; i < PQC_MAX_CHAINS; i++)
     X509_free(leaves[i]);
   FREE(facts);
+  FREE(report);
+  return true;
+}
+
+/* Reads the server's identification line, skipping any lines before it (RFC 4253, section 4.2). */
+static int sshReadBanner(int s, char *banner, size_t len, time_t deadline) {
+  for (int lines = 0; lines < 32; lines++) {
+    char line[256];
+    size_t n = 0;
+    unsigned char c = 0;
+    while (n < sizeof(line) - 1) {
+      if (!pqcReadBytes(s, &c, 1, deadline))
+        return false;
+      if (c == '\n')
+        break;
+      line[n++] = (char)c;
+    }
+    if (c != '\n')
+      return false;
+    if (n > 0 && line[n - 1] == '\r')
+      n--;
+    line[n] = '\0';
+    if (strncmp(line, "SSH-", 4) == 0) {
+      pqcCopyPrintable(banner, len, line);
+      return strncmp(line, "SSH-2.0-", 8) == 0 || strncmp(line, "SSH-1.99-", 9) == 0;
+    }
+  }
+  return false;
+}
+
+/* Reads the server's first binary packet, which must be its KEXINIT.  There is no encryption or MAC yet. */
+static int sshReadKexinit(int s, struct pqc_ssh *ssh, time_t deadline) {
+  unsigned char header[4], *packet = NULL;
+  int ok = false;
+  if (!pqcReadBytes(s, header, sizeof(header), deadline))
+    return false;
+  size_t len = (size_t)header[0] << 24 | (size_t)header[1] << 16 | (size_t)header[2] << 8 | header[3];
+  if (len < 5 || len > 35000 || (packet = malloc(len)) == NULL) /* RFC 4253, section 6.1. */
+    return false;
+  if (pqcReadBytes(s, packet, len, deadline) && (size_t)packet[0] + 1 < len)
+    ok = pqc_ssh_parse_kexinit(packet + 1, len - 1 - packet[0], ssh);
+  free(packet);
+  return ok;
+}
+
+static void sshPrintList(struct sslCheckOptions *options, struct json *parent, const char *title, const char *key, const char *xml, const char *list, const char *(*kind)(const char *)) {
+  char name[128];
+  struct json *items = json_add_array(parent, key);
+  printf("%s:\n", title);
+  for (const char *p = list; *p;) {
+    size_t n = strcspn(p, ",");
+    if (n > 0 && n < sizeof(name)) {
+      memcpy(name, p, n);
+      name[n] = '\0';
+      const char *k = kind ? kind(name) : "";
+      if (strcmp(k, "marker") != 0) {
+        const char *color = strcmp(k, "mlkem") == 0 || strcmp(k, "pq") == 0 ? COL_GREEN : strcmp(k, "weak") == 0 ? COL_RED : (k[0] && strcmp(k, "classical") != 0) ? COL_YELLOW : "";
+        printf("  %s%-40s%s %s\n", color, name, RESET, k);
+        printf_xml("   <%s name=\"%s\"%s%s%s />\n", xml, name, k[0] ? " kind=\"" : "", k, k[0] ? "\"" : "");
+        if (k[0]) {
+          struct json *item = json_add_item(parent, key);
+          json_add_string(item, "name", name);
+          json_add_string(item, "kind", k);
+        } else
+          json_add_string(items, NULL, name);
+      }
+    }
+    p += n;
+    if (*p == ',')
+      p++;
+  }
+}
+
+/* Reads what an SSH server offers before key exchange, and assesses it for post-quantum readiness. */
+int testSSH(struct sslCheckOptions *options) {
+  struct pqc_ssh *ssh = calloc(1, sizeof(*ssh));
+  struct pqc_report *report = calloc(1, sizeof(*report));
+  static const char hello[] = "SSH-2.0-sslscan\r\n";
+  int s = 0, ok = false;
+
+  if (ssh == NULL || report == NULL) {
+    fprintf(stderr, "Failed to allocate memory for the SSH assessment.\n");
+    exit(-1);
+  }
+  printf("Testing SSH server %s%s%s on port %s%d%s\n\n", COL_GREEN, options->host, RESET, COL_GREEN, options->port, RESET);
+  printf_xml(" <sshtest host=\"%s\" port=\"%d\">\n", options->host, options->port);
+
+  const time_t deadline = time(NULL) + 15;
+  if ((s = tcpConnect(options)) != 0 && send(s, hello, sizeof(hello) - 1, 0) == (int)sizeof(hello) - 1 &&
+      sshReadBanner(s, ssh->banner, sizeof(ssh->banner), deadline))
+    ok = sshReadKexinit(s, ssh, deadline);
+  if (s != 0)
+    close(s);
+
+  struct json *json = json_add_object(options->json, "ssh");
+  if (!ok) {
+    printf_error("%s:%d did not answer as an SSH server%s%s.", options->host, options->port, ssh->banner[0] ? ": " : "", ssh->banner);
+    json_add_string(json, "banner", ssh->banner[0] ? ssh->banner : NULL);
+    json_add_string(json, "verdict", pqc_verdict_id(PQC_INCONCLUSIVE));
+    printf_xml("  <ssh verdict=\"%s\" />\n </sshtest>\n", pqc_verdict_id(PQC_INCONCLUSIVE));
+    if (options->gate != NULL && (options->gate->unreachable || (options->gate->verdicts & (1u << PQC_INCONCLUSIVE))))
+      gateFailed(options, "no SSH answer");
+    FREE(ssh);
+    FREE(report);
+    return false;
+  }
+
+  pqc_ssh_assess(ssh, report);
+  printf("  %sSSH Post-Quantum Readiness:%s\n", COL_BLUE, RESET);
+  printf("Server: %s\n", ssh->banner);
+  if (options->xmlOutput) {
+    fprintf(options->xmlOutput, "  <ssh verdict=\"%s\" banner=\"", pqc_verdict_id(report->verdict));
+    pqcXmlText(options->xmlOutput, ssh->banner);
+    fprintf(options->xmlOutput, "\">\n");
+  }
+  json_add_string(json, "banner", ssh->banner);
+  json_add_string(json, "verdict", pqc_verdict_id(report->verdict));
+  sshPrintList(options, json, "Key exchange", "key_exchange", "ssh-kex", ssh->kex, pqc_ssh_kex_kind_id);
+  sshPrintList(options, json, "Host keys", "host_keys", "ssh-host-key", ssh->host_keys, pqc_ssh_host_key_kind_id);
+  sshPrintList(options, json, "Ciphers", "ciphers", "ssh-cipher", ssh->ciphers, NULL);
+  sshPrintList(options, json, "MACs", "macs", "ssh-mac", ssh->macs, NULL);
+  pqcPrintFindings(options, json, report);
+
+  static const char *summaries[] = {
+    "Inconclusive", "Not ready: no post-quantum key exchange", "Action required",
+    "Key exchange is post-quantum; host keys are still classical", "Post-quantum key exchange and host keys"};
+  const char *color = report->verdict == PQC_NOT_READY ? COL_RED : COL_GREEN;
+  printf("\nVerdict: %s%s%s\n\n", color, summaries[report->verdict], RESET);
+  json_add_string(json, "summary", summaries[report->verdict]);
+  printf_xml("  </ssh>\n </sshtest>\n");
+
+  if (options->gate != NULL) {
+    struct pqc_gate gate = *options->gate;
+    char why[1024];
+    gate.n_profiles = 0; /* Guidance ids are about TLS. */
+    if (pqc_gate_check(&gate, report, why, sizeof(why)))
+      gateFailed(options, why);
+  }
+  FREE(ssh);
   FREE(report);
   return true;
 }

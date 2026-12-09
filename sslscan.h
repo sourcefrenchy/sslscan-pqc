@@ -170,6 +170,8 @@ struct sslCheckOptions
     int groups_all_versions;
     int signature_algorithms;
     int pqc;
+    int ssh;                 /* Assess an SSH server instead of TLS. */
+    int ssh_all;             /* --ssh was given, so every target is SSH. */
     int starttls_ftp;
     int starttls_imap;
     int starttls_irc;
@@ -379,6 +381,7 @@ int testProtocolCiphers(struct sslCheckOptions *, const SSL_METHOD *);
 int testConnection(struct sslCheckOptions *);
 int testHost(struct sslCheckOptions *);
 void gateFailed(struct sslCheckOptions *, const char *);
+int testSSH(struct sslCheckOptions *);
 int loadCerts(struct sslCheckOptions *);
 int checkCertificateProtocols(struct sslCheckOptions *, const SSL_METHOD *);
 int checkCertificate(struct sslCheckOptions *, const SSL_METHOD *);

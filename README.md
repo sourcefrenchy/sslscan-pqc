@@ -48,7 +48,23 @@ It also checks:
 
 A scan makes about 40 connections, more if the server doesn't answer or the name has several addresses.
 
-Limits: only TLS over TCP is checked (not QUIC, SSH, IPsec or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle.
+Limits: only TLS over TCP and SSH are checked (not QUIC, IPsec or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle.
+
+### SSH
+
+    ./sslscan --ssh server.example.com
+    ./sslscan --ssh --targets=servers.txt --json=ssh.json
+
+`--ssh` reads what an SSH server offers before anyone logs in: its version, and the key exchange methods, host key types, ciphers and MACs in its first message. No credentials are needed. In a `--targets` file, a line `ssh://host[:port]` scans that one host this way, so TLS and SSH servers can share a file.
+
+| Key exchange | Treated as |
+|---|---|
+| `mlkem768x25519-sha256`, `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384` ([RFC 10042](https://www.rfc-editor.org/rfc/rfc10042.html)) | post-quantum (PASS) |
+| `sntrup761x25519-sha512` ([RFC 9941](https://www.rfc-editor.org/rfc/rfc9941.html)) | post-quantum, but not a NIST algorithm (WARN) |
+| `mlkem512-sha256`, `mlkem768-sha256`, `mlkem1024-sha384` | pure ML-KEM from an Internet-Draft (WARN) |
+| anything else | classical (FAIL if nothing post-quantum is offered) |
+
+It also flags SHA-1 and 1024-bit key exchange, `ssh-rsa` and `ssh-dss` host keys, and OpenSSH older than 9.9 (from the version it announces; distributions sometimes backport ML-KEM). ML-DSA host keys (`ssh-mldsa-*`) are recognised, but they are still Internet-Drafts. The verdicts are the same as for TLS, with host keys in place of certificates. Which method a client ends up with depends on the client's own list: OpenSSH 10.0 and later put `mlkem768x25519-sha256` first, but vendors can change that.
 
 ### Use in CI
 
@@ -56,7 +72,7 @@ Limits: only TLS over TCP is checked (not QUIC, SSH, IPsec or code signing), Mer
 
     ./sslscan --pqc --fail-on=not-ready,inconclusive,p256-ca --targets=hosts.txt
 
-The conditions are `unreachable`; and with `--pqc` a verdict (`not-ready`, `action-required` for that or worse, `not-post-quantum`, `inconclusive`), `fail` or `warn` for any finding that severe, a guidance id such as `cnsa-2.0` or `eu-acm-3.0` (an unknown result counts as not met), or a finding id such as `p256-ca`. `inconclusive` also covers hosts that can't be reached. Exit code 1 means the command itself was wrong.
+The conditions are `unreachable`; and with `--pqc` or `--ssh` a verdict (`not-ready`, `action-required` for that or worse, `not-post-quantum`, `inconclusive`), `fail` or `warn` for any finding that severe, a guidance id such as `cnsa-2.0` or `eu-acm-3.0` (TLS only; an unknown result counts as not met), or a finding id such as `p256-ca`. `inconclusive` also covers hosts that can't be reached. Exit code 1 means the command itself was wrong.
 
 ### JSON output
 

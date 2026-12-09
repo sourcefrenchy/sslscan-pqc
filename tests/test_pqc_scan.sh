@@ -303,5 +303,81 @@ while kill -0 $EXTRA 2>/dev/null && [ $((SECONDS - start)) -lt 60 ]; do sleep 1;
 if kill -0 $EXTRA 2>/dev/null; then echo "FAILED $NAME: still running after 60 seconds"; failures=$((failures + 1)); pkill -P $EXTRA; fi
 kill $SERVER 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
 
+# ssh_scan <name> <banner> <kex> <host keys> <mode> [sslscan options...]: --ssh against tests/ssh_server.py
+ssh_scan() {
+  NAME=$1; local banner=$2 kex=$3 keys=$4 mode=$5; shift 5
+  PORT=$((PORT + 1))
+  python3 tests/ssh_server.py "$PORT" "$banner" "$kex" "$keys" "$mode" & SERVER=$!
+  for _ in $(seq 50); do python3 -c "import socket,sys; socket.create_connection(('127.0.0.1', $PORT), 1)" 2>/dev/null && break; sleep 0.1; done
+  run "$DIR/none" --ssh "$@" "127.0.0.1:$PORT"
+  kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; SERVER=
+}
+
+ssh_scan "SSH, classical only, old OpenSSH" "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3" "curve25519-sha256,ecdh-sha2-nistp256,diffie-hellman-group14-sha1" "ssh-ed25519,ssh-rsa" normal
+expect '<ssh verdict="not-ready" banner="SSH-2.0-OpenSSH_8.9p1 Ubuntu-3">' 'id="ssh-pq-key-exchange" severity="fail"' 'id="ssh-software" severity="info"' \
+  'id="ssh-weak-key-exchange" severity="warn"' 'id="ssh-weak-host-key" severity="warn"' '<ssh-kex name="diffie-hellman-group14-sha1" kind="weak" />'
+expect_exit 0
+
+ssh_scan "SSH, ML-KEM" "SSH-2.0-OpenSSH_10.0" "mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256,ext-info-s,kex-strict-s-v00@openssh.com" "ssh-ed25519" preamble --fail-on=not-ready,fail
+expect '<ssh verdict="key-exchange-ready"' 'id="ssh-pq-key-exchange" severity="pass"' 'id="ssh-classical-fallback" severity="info"' '<ssh-kex name="mlkem768x25519-sha256" kind="mlkem" />'
+refuse 'ext-info-s' 'id="ssh-software"'
+expect_exit 0
+
+ssh_scan "SSH, ML-DSA host key" "SSH-2.0-test" "mlkem1024nistp384-sha384" "ssh-mldsa-87" normal
+expect '<ssh verdict="post-quantum"' 'id="ssh-pq-host-key" severity="pass"'
+refuse 'id="ssh-classical-fallback"'
+
+ssh_scan "SSH, --fail-on" "SSH-2.0-OpenSSH_9.6" "sntrup761x25519-sha512@openssh.com,curve25519-sha256" "ssh-ed25519" normal --fail-on=warn
+expect 'id="ssh-pq-key-exchange" severity="warn"'
+expect_exit 3
+
+for mode in no-kexinit huge-packet ssh1; do
+  ssh_scan "SSH, broken server ($mode)" "SSH-2.0-test" "curve25519-sha256" "ssh-ed25519" $mode --fail-on=inconclusive
+  expect '<ssh verdict="inconclusive" />'
+  expect_exit 3
+done
+
+NAME="SSH, not an SSH server"
+PORT=$((PORT + 1))
+$OPENSSL s_server -accept "$PORT" -quiet $(chain p384) >/dev/null 2>&1 & SERVER=$!
+for _ in $(seq 50); do $OPENSSL s_client -connect "localhost:$PORT" </dev/null 2>&1 | grep -q '^CONNECTED' && break; sleep 0.1; done
+run "$DIR/none" --ssh "localhost:$PORT"
+expect '<ssh verdict="inconclusive" />'
+kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; SERVER=
+
+# A real OpenSSH server, if there is one.  It runs without root, and only gets as far as key exchange.
+SSHD=$(command -v sshd || ls /usr/sbin/sshd 2>/dev/null)
+if [ -n "$SSHD" ] && command -v ssh-keygen >/dev/null; then
+  ssh-keygen -q -t ed25519 -N '' -f "$DIR/ssh_host_key"
+  for kex in default curve25519-sha256; do
+    NAME="real sshd, KexAlgorithms $kex"
+    PORT=$((PORT + 1))
+    extra=(); [ "$kex" != default ] && extra=(-o "KexAlgorithms=$kex")
+    "$SSHD" -D -e -f /dev/null -p "$PORT" -h "$DIR/ssh_host_key" -o PidFile=none -o ListenAddress=127.0.0.1 "${extra[@]}" 2>"$DIR/sshd.log" & SERVER=$!
+    for _ in $(seq 50); do python3 -c "import socket; socket.create_connection(('127.0.0.1', $PORT), 1)" 2>/dev/null && break; sleep 0.1; done
+    run "$DIR/none" --ssh "127.0.0.1:$PORT"
+    if [ "$kex" = default ]; then
+      expect '<ssh-host-key name="ssh-ed25519" kind="classical" />'
+      if grep -q 'OpenSSH_\(9\.9\|[1-9][0-9]\)' "$DIR/out.xml"; then expect 'kind="mlkem"' '<ssh verdict="key-exchange-ready"'; fi
+    else
+      expect '<ssh verdict="not-ready"' 'id="ssh-pq-key-exchange" severity="fail"'
+    fi
+    kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; SERVER=
+  done
+else
+  echo "test_pqc_scan: no sshd, skipping the real SSH server tests"
+fi
+
+# ssh:// lines in a targets file, next to TLS ones.
+NAME="SSH and TLS targets"
+PORT=$((PORT + 1)); SSH_PORT=$PORT; PORT=$((PORT + 1))
+python3 tests/ssh_server.py "$SSH_PORT" "SSH-2.0-test" "mlkem768x25519-sha256" "ssh-ed25519" & EXTRA=$!
+$OPENSSL s_server -accept "$PORT" -quiet $(chain p384) >/dev/null 2>&1 & SERVER=$!
+for _ in $(seq 50); do $OPENSSL s_client -connect "localhost:$PORT" </dev/null 2>&1 | grep -q '^CONNECTED' && break; sleep 0.1; done
+printf 'ssh://127.0.0.1:%s\nlocalhost:%s\n' "$SSH_PORT" "$PORT" > "$DIR/targets"
+run "$DIR/p384-root.crt" --targets="$DIR/targets"
+expect '<sshtest host="127.0.0.1"' '<ssh verdict="key-exchange-ready"' '<ssltest host="localhost"' '<pqc verdict="key-exchange-ready"'
+kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+
 [ "$failures" -eq 0 ] && echo "test_pqc_scan: all tests passed"
 exit $((failures != 0))

@@ -183,6 +183,15 @@ struct pqc_server_hello {
   uint16_t group; /* 0 if there was no key_share extension. */
 };
 
+/* What an SSH server sent before key exchange: its identification and the lists in its KEXINIT. */
+struct pqc_ssh {
+  char banner[256];       /* Made safe to print. */
+  char kex[2048];
+  char host_keys[2048];
+  char ciphers[1024];     /* Server to client. */
+  char macs[1024];        /* Server to client. */
+};
+
 /* Conditions for --fail-on.  The ids point into static tables. */
 #define PQC_GATE_MAX 32
 struct pqc_gate {
@@ -205,6 +214,10 @@ const char *pqc_verdict_id(enum pqc_verdict verdict);
 const char *pqc_verdict_text(enum pqc_verdict verdict);
 const char *pqc_severity_id(enum pqc_severity severity);
 const char *pqc_result_id(enum pqc_result result);
+int pqc_ssh_parse_kexinit(const unsigned char *payload, size_t len, struct pqc_ssh *out);
+void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *report);
+const char *pqc_ssh_kex_kind_id(const char *name);
+const char *pqc_ssh_host_key_kind_id(const char *name);
 int pqc_finding_id_known(const char *id);
 int pqc_gate_parse(const char *spec, struct pqc_gate *gate, char *err, size_t len);
 int pqc_gate_needs_pqc(const struct pqc_gate *gate);

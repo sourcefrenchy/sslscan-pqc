@@ -860,7 +860,8 @@ static const char *const finding_ids[] = {
   "extended-master-secret", "hrr-upgrade", "incomplete", "leaf-key", "legacy-protocols", "mixed-addresses",
   "nist-unapproved", "nothing-negotiated", "obsolete-key-exchange", "obsolete-kyber", "old-openssl",
   "p256-ca", "p256-ca-alternate", "platform", "pq-auth-only", "pq-authentication", "pq-key-exchange",
-  "pq-preference", "tls12", "tls12-p384", "tls13", "weak-certificate", "weak-groups"};
+  "pq-preference", "tls12", "tls12-p384", "tls13", "weak-certificate", "weak-groups",
+  "ssh-classical-fallback", "ssh-pq-host-key", "ssh-pq-key-exchange", "ssh-software", "ssh-weak-host-key", "ssh-weak-key-exchange"};
 
 static const struct {
   const char *id;
@@ -978,4 +979,169 @@ int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *rep, ch
       append(why, len, "%s%s", f->id);
   }
   return why[0] != '\0';
+}
+
+/* SSH.  Names are from the IANA SSH registry (December 2026) and OpenSSH's own. */
+
+/* Reads one name-list.  Returns 1, or 0 if it doesn't fit or holds anything but printable ASCII. */
+static int ssh_name_list(const unsigned char *p, size_t len, size_t *pos, char *out, size_t out_len) {
+  if (len - *pos < 4)
+    return 0;
+  size_t n = (size_t)p[*pos] << 24 | (size_t)p[*pos + 1] << 16 | (size_t)p[*pos + 2] << 8 | p[*pos + 3];
+  *pos += 4;
+  if (n > len - *pos)
+    return 0;
+  for (size_t i = 0; i < n; i++)
+    if (p[*pos + i] < 0x21 || p[*pos + i] > 0x7e)
+      return 0;
+  if (out != NULL) {
+    if (n >= out_len)
+      return 0;
+    memcpy(out, p + *pos, n);
+    out[n] = '\0';
+  }
+  *pos += n;
+  return 1;
+}
+
+/* Parses the payload of SSH_MSG_KEXINIT (RFC 4253, section 7.1).  The input is untrusted. */
+int pqc_ssh_parse_kexinit(const unsigned char *p, size_t len, struct pqc_ssh *out) {
+  size_t pos = 17; /* Message number and cookie. */
+  if (len < pos || p[0] != 20)
+    return 0;
+  if (!ssh_name_list(p, len, &pos, out->kex, sizeof(out->kex)) ||
+      !ssh_name_list(p, len, &pos, out->host_keys, sizeof(out->host_keys)) ||
+      !ssh_name_list(p, len, &pos, NULL, 0) ||
+      !ssh_name_list(p, len, &pos, out->ciphers, sizeof(out->ciphers)) ||
+      !ssh_name_list(p, len, &pos, NULL, 0) ||
+      !ssh_name_list(p, len, &pos, out->macs, sizeof(out->macs)))
+    return 0;
+  for (int i = 0; i < 4; i++) /* Compression and languages. */
+    if (!ssh_name_list(p, len, &pos, NULL, 0))
+      return 0;
+  return len - pos >= 5; /* first_kex_packet_follows and the reserved uint32. */
+}
+
+enum ssh_kind { SSH_CLASSICAL, SSH_WEAK, SSH_MLKEM, SSH_MLKEM_DRAFT, SSH_SNTRUP, SSH_PQ_SIG, SSH_IGNORED };
+
+static enum ssh_kind ssh_kex_kind(const char *name) {
+  static const char *const mlkem[] = {"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384"}; /* RFC 10042 */
+  static const char *const mlkem_draft[] = {"mlkem512-sha256", "mlkem768-sha256", "mlkem1024-sha384"};               /* draft-harrison-mlkem-ssh */
+  static const char *const weak[] = {"diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1", "rsa1024-sha1"};
+  for (size_t i = 0; i < COUNT(mlkem); i++)
+    if (strcmp(name, mlkem[i]) == 0)
+      return SSH_MLKEM;
+  for (size_t i = 0; i < COUNT(mlkem_draft); i++)
+    if (strcmp(name, mlkem_draft[i]) == 0)
+      return SSH_MLKEM_DRAFT;
+  if (strncmp(name, "sntrup761x25519-sha512", 22) == 0) /* Also the older @openssh.com name.  RFC 9941. */
+    return SSH_SNTRUP;
+  for (size_t i = 0; i < COUNT(weak); i++)
+    if (strcmp(name, weak[i]) == 0)
+      return SSH_WEAK;
+  if (strncmp(name, "gss-", 4) == 0 && strstr(name, "-sha1-") != NULL)
+    return SSH_WEAK;
+  if (strncmp(name, "ext-info-", 9) == 0 || strncmp(name, "kex-strict-", 11) == 0)
+    return SSH_IGNORED; /* Extension markers, not key exchange. */
+  return SSH_CLASSICAL;
+}
+
+static enum ssh_kind ssh_host_key_kind(const char *name) {
+  if (strncmp(name, "ssh-mldsa", 9) == 0) /* ML-DSA and composites, from Internet-Drafts. */
+    return SSH_PQ_SIG;
+  if (strcmp(name, "ssh-rsa") == 0 || strcmp(name, "ssh-dss") == 0) /* SHA-1, or DSA. */
+    return SSH_WEAK;
+  return SSH_CLASSICAL;
+}
+
+/* Calls back for each name in a comma-separated list. */
+static void ssh_each(const char *list, enum ssh_kind (*kind)(const char *), enum ssh_kind want, char *out, size_t out_len, int *count) {
+  char name[128];
+  for (const char *p = list; *p;) {
+    size_t n = strcspn(p, ",");
+    if (n > 0 && n < sizeof(name)) {
+      memcpy(name, p, n);
+      name[n] = '\0';
+      if (kind(name) == want) {
+        size_t used = strlen(out);
+        if (used < out_len)
+          snprintf(out + used, out_len - used, "%s%s", used ? " " : "", name);
+        (*count)++;
+      }
+    }
+    p += n;
+    if (*p == ',')
+      p++;
+  }
+}
+
+/* "SSH-2.0-OpenSSH_9.6p1 Ubuntu" gives 9 and 6. */
+static int openssh_version(const char *banner, int *major, int *minor) {
+  const char *v = strstr(banner, "OpenSSH_");
+  if (v == NULL || !isdigit((unsigned char)v[8]))
+    return 0;
+  *major = atoi(v + 8);
+  const char *dot = strchr(v + 8, '.');
+  *minor = dot && isdigit((unsigned char)dot[1]) ? atoi(dot + 1) : 0;
+  return 1;
+}
+
+void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *rep) {
+  char mlkem[512] = "", draft[256] = "", sntrup[256] = "", classical[1024] = "", weak[512] = "", pq_keys[256] = "", weak_keys[256] = "";
+  int n_mlkem = 0, n_draft = 0, n_sntrup = 0, n_classical = 0, n_weak = 0, n_pq_keys = 0, n_weak_keys = 0, major, minor;
+
+  memset(rep, 0, sizeof(*rep));
+  ssh_each(ssh->kex, ssh_kex_kind, SSH_MLKEM, mlkem, sizeof(mlkem), &n_mlkem);
+  ssh_each(ssh->kex, ssh_kex_kind, SSH_MLKEM_DRAFT, draft, sizeof(draft), &n_draft);
+  ssh_each(ssh->kex, ssh_kex_kind, SSH_SNTRUP, sntrup, sizeof(sntrup), &n_sntrup);
+  ssh_each(ssh->kex, ssh_kex_kind, SSH_CLASSICAL, classical, sizeof(classical), &n_classical);
+  ssh_each(ssh->kex, ssh_kex_kind, SSH_WEAK, weak, sizeof(weak), &n_weak);
+  ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_PQ_SIG, pq_keys, sizeof(pq_keys), &n_pq_keys);
+  ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_WEAK, weak_keys, sizeof(weak_keys), &n_weak_keys);
+  int pq_kex = n_mlkem + n_draft + n_sntrup > 0;
+
+  if (n_mlkem > 0)
+    add(rep, "ssh-pq-key-exchange", PQC_PASS, NULL, NULL, "Post-quantum key exchange is offered: %s", mlkem);
+  else if (n_draft > 0)
+    add(rep, "ssh-pq-key-exchange", PQC_WARN, "Also enable mlkem768x25519-sha256 (RFC 10042), which current OpenSSH clients use.", "RFC 10042",
+        "Only pure ML-KEM key exchange from an Internet-Draft is offered: %s", draft);
+  else if (n_sntrup > 0)
+    add(rep, "ssh-pq-key-exchange", PQC_WARN, "Also enable mlkem768x25519-sha256 (OpenSSH 9.9 or later): NIST doesn't approve sntrup761. No hurry if NIST rules don't apply to you.", "RFC 10042; NIST IR 8547",
+        "Post-quantum key exchange is offered, but only with sntrup761, which is not a NIST algorithm: %s", sntrup);
+  else
+    add(rep, "ssh-pq-key-exchange", PQC_FAIL, "Enable mlkem768x25519-sha256. OpenSSH 9.9 or later supports it and 10.0 makes it the default; if you set KexAlgorithms yourself, add it there.", SRC_NSA2,
+        "No post-quantum key exchange: recorded sessions are exposed to 'harvest now, decrypt later'");
+
+  if (pq_kex && n_classical + n_weak > 0)
+    add(rep, "ssh-classical-fallback", PQC_INFO, "Keep this while some clients lack post-quantum key exchange; remove it on systems where every client has it.", NULL,
+        "Clients without post-quantum support can still connect using classical key exchange");
+  if (n_weak > 0)
+    add(rep, "ssh-weak-key-exchange", PQC_WARN, "Remove these from KexAlgorithms.", "RFC 9142",
+        "Key exchange with SHA-1 or a 1024-bit group is offered: %s", weak);
+
+  if (n_pq_keys > 0)
+    add(rep, "ssh-pq-host-key", PQC_PASS, NULL, NULL, "A post-quantum host key is offered: %s", pq_keys);
+  else
+    add(rep, "ssh-pq-host-key", PQC_INFO, "Nothing to do yet: ML-DSA host keys are still Internet-Drafts. Forged host keys only matter once a quantum computer exists, unlike recorded traffic.", NULL,
+        "Host keys use classical signatures");
+  if (n_weak_keys > 0)
+    add(rep, "ssh-weak-host-key", PQC_WARN, "Remove these from HostKeyAlgorithms; use ssh-ed25519 or rsa-sha2-512.", "RFC 8332; RFC 9142",
+        "Host key algorithms with SHA-1 or DSA are offered: %s", weak_keys);
+
+  if (!pq_kex && openssh_version(ssh->banner, &major, &minor) && (major < 9 || (major == 9 && minor < 9)))
+    add(rep, "ssh-software", PQC_INFO, "Upgrade OpenSSH: 9.9 adds mlkem768x25519-sha256 and 10.0 makes it the default. Some Linux distributions backport it into older versions, so check your vendor's packages too.", NULL,
+        "The server says it is OpenSSH %d.%d, which has no ML-KEM key exchange", major, minor);
+
+  rep->verdict = !pq_kex ? PQC_NOT_READY : n_pq_keys > 0 ? PQC_FULL : PQC_KEX_READY;
+}
+
+/* For output: what kind of algorithm an SSH name is. */
+const char *pqc_ssh_kex_kind_id(const char *name) {
+  static const char *const ids[] = {"classical", "weak", "mlkem", "mlkem-draft", "sntrup", "pq", "marker"};
+  return ids[ssh_kex_kind(name)];
+}
+
+const char *pqc_ssh_host_key_kind_id(const char *name) {
+  static const char *const ids[] = {"classical", "weak", "", "", "", "pq", ""};
+  return ids[ssh_host_key_kind(name)];
 }

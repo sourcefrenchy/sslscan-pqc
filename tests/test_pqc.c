@@ -334,6 +334,96 @@ static void test_finding_ids_known(void) {
   CHECK(!pqc_finding_id_known("no-such-finding"));
 }
 
+/* Builds a KEXINIT payload (RFC 4253, section 7.1). */
+static size_t kexinit(unsigned char *buf, const char *kex, const char *host_keys) {
+  const char *lists[10] = {kex, host_keys, "aes256-gcm@openssh.com", "aes256-gcm@openssh.com", "hmac-sha2-256", "hmac-sha2-256", "none", "none", "", ""};
+  size_t n = 0;
+  buf[n++] = 20;
+  memset(buf + n, 0xab, 16);
+  n += 16;
+  for (int i = 0; i < 10; i++) {
+    size_t len = strlen(lists[i]);
+    buf[n++] = (unsigned char)(len >> 24); buf[n++] = (unsigned char)(len >> 16); buf[n++] = (unsigned char)(len >> 8); buf[n++] = (unsigned char)len;
+    memcpy(buf + n, lists[i], len);
+    n += len;
+  }
+  buf[n++] = 0;
+  memset(buf + n, 0, 4);
+  return n + 4;
+}
+
+static int ssh_severity(const char *kex, const char *host_keys, const char *banner, const char *id, enum pqc_verdict *verdict) {
+  unsigned char buf[4096];
+  struct pqc_ssh ssh;
+  struct pqc_report r;
+  size_t n = kexinit(buf, kex, host_keys);
+  memset(&ssh, 0, sizeof(ssh));
+  snprintf(ssh.banner, sizeof(ssh.banner), "%s", banner);
+  CHECK(pqc_ssh_parse_kexinit(buf, n, &ssh));
+  pqc_ssh_assess(&ssh, &r);
+  if (verdict)
+    *verdict = r.verdict;
+  return severity(&r, id);
+}
+
+static void test_ssh_parse(void) {
+  unsigned char buf[4096];
+  struct pqc_ssh ssh;
+  size_t n = kexinit(buf, "mlkem768x25519-sha256,curve25519-sha256", "ssh-ed25519");
+  CHECK(pqc_ssh_parse_kexinit(buf, n, &ssh));
+  CHECK(strcmp(ssh.kex, "mlkem768x25519-sha256,curve25519-sha256") == 0);
+  CHECK(strcmp(ssh.host_keys, "ssh-ed25519") == 0);
+  CHECK(strcmp(ssh.ciphers, "aes256-gcm@openssh.com") == 0);
+  /* Truncated anywhere, or not a KEXINIT. */
+  for (size_t cut = 0; cut < n - 4; cut++)
+    CHECK(!pqc_ssh_parse_kexinit(buf, cut, &ssh));
+  buf[0] = 21;
+  CHECK(!pqc_ssh_parse_kexinit(buf, n, &ssh));
+  /* A name-list longer than the packet. */
+  n = kexinit(buf, "curve25519-sha256", "ssh-ed25519");
+  buf[17] = 0x7f;
+  CHECK(!pqc_ssh_parse_kexinit(buf, n, &ssh));
+  /* Control characters are not names. */
+  n = kexinit(buf, "curve25519-sha256\n", "ssh-ed25519");
+  CHECK(!pqc_ssh_parse_kexinit(buf, n, &ssh));
+}
+
+static void test_ssh_assess(void) {
+  enum pqc_verdict v;
+  const char *classical = "curve25519-sha256,ecdh-sha2-nistp256,diffie-hellman-group14-sha256";
+
+  CHECK(ssh_severity(classical, "ssh-ed25519", "SSH-2.0-OpenSSH_8.9", "ssh-pq-key-exchange", &v) == PQC_FAIL);
+  CHECK(v == PQC_NOT_READY);
+  CHECK(ssh_severity(classical, "ssh-ed25519", "SSH-2.0-OpenSSH_8.9", "ssh-software", NULL) == PQC_INFO);
+
+  CHECK(ssh_severity("sntrup761x25519-sha512@openssh.com,curve25519-sha256", "ssh-ed25519", "SSH-2.0-OpenSSH_9.6", "ssh-pq-key-exchange", &v) == PQC_WARN);
+  CHECK(v == PQC_KEX_READY);
+
+  CHECK(ssh_severity("mlkem768x25519-sha256,curve25519-sha256,ext-info-s,kex-strict-s-v00@openssh.com", "ssh-ed25519", "SSH-2.0-OpenSSH_10.0", "ssh-pq-key-exchange", &v) == PQC_PASS);
+  CHECK(v == PQC_KEX_READY);
+  CHECK(ssh_severity("mlkem768x25519-sha256,curve25519-sha256", "ssh-ed25519", "SSH-2.0-OpenSSH_10.0", "ssh-classical-fallback", NULL) == PQC_INFO);
+  CHECK(ssh_severity("mlkem768x25519-sha256,curve25519-sha256", "ssh-ed25519", "SSH-2.0-OpenSSH_10.0", "ssh-software", NULL) < 0);
+  CHECK(ssh_severity("mlkem768x25519-sha256", "ssh-ed25519", "SSH-2.0-OpenSSH_10.0", "ssh-classical-fallback", NULL) < 0);
+  CHECK(ssh_severity("mlkem1024nistp384-sha384", "ssh-ed25519", "SSH-2.0-x", "ssh-pq-key-exchange", NULL) == PQC_PASS);
+
+  /* Pseudo-algorithms are not key exchange. */
+  CHECK(ssh_severity("ext-info-s,kex-strict-s-v00@openssh.com", "ssh-ed25519", "SSH-2.0-x", "ssh-classical-fallback", NULL) < 0);
+
+  CHECK(ssh_severity("curve25519-sha256,diffie-hellman-group1-sha1,diffie-hellman-group14-sha1", "ssh-ed25519", "SSH-2.0-x", "ssh-weak-key-exchange", NULL) == PQC_WARN);
+  CHECK(ssh_severity("mlkem768x25519-sha256", "ssh-rsa,rsa-sha2-512", "SSH-2.0-x", "ssh-weak-host-key", NULL) == PQC_WARN);
+  CHECK(ssh_severity("mlkem768x25519-sha256", "rsa-sha2-512,ssh-ed25519-cert-v01@openssh.com", "SSH-2.0-x", "ssh-weak-host-key", NULL) < 0);
+
+  CHECK(ssh_severity("mlkem768x25519-sha256", "ssh-ed25519", "SSH-2.0-x", "ssh-pq-host-key", NULL) == PQC_INFO);
+  CHECK(ssh_severity("mlkem768x25519-sha256", "ssh-mldsa-65,ssh-ed25519", "SSH-2.0-x", "ssh-pq-host-key", &v) == PQC_PASS);
+  CHECK(v == PQC_FULL);
+  CHECK(ssh_severity("curve25519-sha256", "ssh-mldsa87-p384", "SSH-2.0-x", "ssh-pq-host-key", &v) == PQC_PASS);
+  CHECK(v == PQC_NOT_READY);
+
+  /* Versions are compared as numbers. */
+  CHECK(ssh_severity(classical, "ssh-ed25519", "SSH-2.0-OpenSSH_9.10", "ssh-software", NULL) < 0);
+  CHECK(ssh_severity(classical, "ssh-ed25519", "SSH-2.0-OpenSSH_9.8p1 Debian", "ssh-software", NULL) == PQC_INFO);
+}
+
 static void test_server_ignores_pq(void) {
   struct pqc_facts f = good_site();
   struct pqc_report r;
@@ -864,6 +954,8 @@ int main(void) {
   test_gate_parse();
   test_gate_check();
   test_finding_ids_known();
+  test_ssh_parse();
+  test_ssh_assess();
   test_server_ignores_pq();
   test_legacy_protocols();
   test_cnsa2_server();
