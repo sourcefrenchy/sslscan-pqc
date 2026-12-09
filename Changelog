@@ -10,6 +10,7 @@ Changes: The following are a list of changes
 		 > Compare with guidance from NSA, NIST, NCSC, the EU, BSI, ANSSI, ASD and Chrome
 		 > Check P-384 key exchange and Extended Master Secret on TLSv1.2 (--pqc)
 		 > Report lost connections and unreadable certificates as inconclusive, not as a failure (--pqc)
+		 > Follow expired certificate chains to their root and report the expiry, instead of calling the chain incomplete (--pqc)
 		 > Add the post-quantum results to the XML output
 		 > Add JSON output for all scans (--json, --json=<file>)
 		 > Accept options after the host name

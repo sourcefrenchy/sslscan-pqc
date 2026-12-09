@@ -158,6 +158,20 @@ static void test_incomplete_chain_is_unknown(void) {
   CHECK(r.cnsa1.result == PQC_UNKNOWN);
 }
 
+static void test_chain_that_does_not_verify(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  snprintf(f.chains[0].verify_error, sizeof(f.chains[0].verify_error), "certificate has expired");
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "chain-invalid") == PQC_WARN);
+
+  /* Without the root, the incomplete chain is the finding. */
+  f.chains[0].trusted = 0;
+  f.chains[0].n_certs = 1;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "chain-invalid") < 0);
+}
+
 static void test_server_ignores_pq(void) {
   struct pqc_facts f = good_site();
   struct pqc_report r;
@@ -679,6 +693,7 @@ int main(void) {
   test_p256_leaf_is_not_a_failure();
   test_private_p256_ca();
   test_incomplete_chain_is_unknown();
+  test_chain_that_does_not_verify();
   test_server_ignores_pq();
   test_legacy_protocols();
   test_cnsa2_server();

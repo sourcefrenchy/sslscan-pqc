@@ -75,6 +75,7 @@ struct pqc_cert {
 struct pqc_chain {
   const char *label;      /* Which kind of client gets this chain. */
   int trusted;            /* Built to a root in the local trust store. */
+  char verify_error[96];  /* Why the chain does not verify, or empty. */
   int n_certs;            /* certs[0] is the leaf. */
   struct pqc_cert certs[PQC_MAX_CERTS];
 };

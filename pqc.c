@@ -530,6 +530,11 @@ static void assess_certificates(const struct pqc_facts *f, struct pqc_report *re
 
   assess_chrome_deadline(f, rep);
 
+  /* If the root was never seen, the "incomplete" warning already explains the failure. */
+  if (f->chains[0].verify_error[0] != '\0' && chain_is_complete(&f->chains[0]))
+    add(rep, "chain-invalid", PQC_WARN, "Clients that check certificates will refuse to connect. Renew or reissue the certificate that fails.", NULL,
+        "The certificate chain does not verify: %s", f->chains[0].verify_error);
+
   const struct pqc_cert *leaf = &f->chains[0].certs[0];
   if (!key_is_pq(leaf) && !key_is_strong(leaf))
     add(rep, "leaf-key", PQC_WARN, "At the next renewal use a P-384 or RSA-3072 key. This is an interim step, not a post-quantum one.", SRC_NSA4,

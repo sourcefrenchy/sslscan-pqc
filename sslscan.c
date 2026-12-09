@@ -7124,10 +7124,26 @@ static void pqcDescribeSession(SSL *ssl, struct pqc_session *session) {
   }
 }
 
+/* Builds the chain to a root in the local trust store without checking dates.  Returns NULL if there is no such chain. */
+static STACK_OF(X509) *pqcBuildChainIgnoringTime(SSL_CTX *ctx, X509 *leaf, STACK_OF(X509) *untrusted) {
+  STACK_OF(X509) *chain = NULL;
+  X509_STORE_CTX *store_ctx = X509_STORE_CTX_new();
+
+  if (store_ctx != NULL && X509_STORE_CTX_init(store_ctx, SSL_CTX_get_cert_store(ctx), leaf, untrusted) == 1) {
+    X509_STORE_CTX_set_flags(store_ctx, X509_V_FLAG_NO_CHECK_TIME);
+    if (X509_verify_cert(store_ctx) == 1)
+      chain = X509_STORE_CTX_get1_chain(store_ctx);
+  }
+  X509_STORE_CTX_free(store_ctx);
+  ERR_clear_error();
+  return chain;
+}
+
 /* Completes a handshake with the given offer, and records the certificate chain that such a client gets unless its leaf was already recorded.  If 'session' is set, also records what the server chose. */
 static enum pqc_reply pqcFetchChainOnce(struct sslCheckOptions *options, const struct pqc_offer *offer, struct pqc_facts *facts, X509 **leaves, struct pqc_session *session) {
   SSL_CTX *ctx = NULL, *saved_ctx = options->ctx;
   SSL *ssl = NULL;
+  STACK_OF(X509) *built = NULL;
   int s = 0, index = 0;
   enum pqc_reply reply = PQC_REFUSED;
 
@@ -7181,9 +7197,19 @@ static enum pqc_reply pqcFetchChainOnce(struct sslCheckOptions *options, const s
       goto done;
     struct pqc_chain *chain = &facts->chains[index];
     STACK_OF(X509) *certs = SSL_get0_verified_chain(ssl);
-    chain->trusted = SSL_get_verify_result(ssl) == X509_V_OK && certs != NULL;
-    if (!chain->trusted)
+    long verify = SSL_get_verify_result(ssl);
+    chain->trusted = verify == X509_V_OK && certs != NULL;
+    if (!chain->trusted) {
+      if (verify != X509_V_OK)
+        snprintf(chain->verify_error, sizeof(chain->verify_error), "%s", X509_verify_cert_error_string(verify));
       certs = SSL_get_peer_cert_chain(ssl);
+      /* An expired or not yet valid certificate still says which root it chains to. */
+      built = pqcBuildChainIgnoringTime(ctx, leaf, certs);
+      if (built != NULL) {
+        certs = built;
+        chain->trusted = 1;
+      }
+    }
 
     chain->label = offer->label;
     for (int i = 0; i < sk_X509_num(certs) && i < PQC_MAX_CERTS; i++)
@@ -7207,6 +7233,7 @@ static enum pqc_reply pqcFetchChainOnce(struct sslCheckOptions *options, const s
   FREE_SSL(ssl);
   if (s != 0)
     close(s);
+  OSSL_STACK_OF_X509_free(built);
   FREE_CTX(ctx);
   options->ctx = saved_ctx;
   return reply;
