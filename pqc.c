@@ -854,14 +854,46 @@ void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
     rep->verdict = full ? PQC_FULL : PQC_KEX_READY;
 }
 
-/* Every id that add() is called with.  tests/test_pqc.c checks that none is missing. */
-static const char *const finding_ids[] = {
-  "broken-ciphers", "browser-offer-fails", "certificate", "chain-invalid", "classical-fallback", "cnsa2-only",
-  "extended-master-secret", "hrr-upgrade", "incomplete", "leaf-key", "legacy-protocols", "mixed-addresses",
-  "nist-unapproved", "nothing-negotiated", "obsolete-key-exchange", "obsolete-kyber", "old-openssl",
-  "p256-ca", "p256-ca-alternate", "platform", "pq-auth-only", "pq-authentication", "pq-key-exchange",
-  "pq-preference", "tls12", "tls12-p384", "tls13", "weak-certificate", "weak-groups",
-  "ssh-classical-fallback", "ssh-pq-host-key", "ssh-pq-key-exchange", "ssh-software", "ssh-weak-host-key", "ssh-weak-key-exchange"};
+/* Every id that add() is called with, and what it is about.  tests/test_pqc.c checks that none is missing. */
+static const struct {
+  const char *id, *title;
+} findings_known[] = {
+  {"broken-ciphers", "Broken cipher suites accepted"},
+  {"browser-offer-fails", "A browser's post-quantum offer fails"},
+  {"certificate", "No certificate could be read"},
+  {"chain-invalid", "Certificate chain does not verify"},
+  {"classical-fallback", "Classical key exchange still accepted"},
+  {"cnsa2-only", "CNSA 2.0 preferred but not required"},
+  {"extended-master-secret", "TLSv1.2 without Extended Master Secret"},
+  {"hrr-upgrade", "No retry with the hybrid group"},
+  {"incomplete", "Some tests got no answer"},
+  {"leaf-key", "Server key below the CNSA 1.0 baseline"},
+  {"legacy-protocols", "SSLv3 to TLSv1.1 enabled"},
+  {"mixed-addresses", "Addresses of one name configured differently"},
+  {"nist-unapproved", "Algorithms not approved by NIST"},
+  {"nothing-negotiated", "No protocol version negotiated"},
+  {"obsolete-key-exchange", "RSA or DHE key exchange on TLSv1.2"},
+  {"obsolete-kyber", "Pre-standard Kyber accepted"},
+  {"old-openssl", "OpenSSL too old for ML-KEM"},
+  {"p256-ca", "P-256 CA key (Chrome, 15 March 2027)"},
+  {"p256-ca-alternate", "P-256 CA key in an alternate chain"},
+  {"platform", "Hosting platform"},
+  {"pq-auth-only", "Only ML-DSA certificates, so browsers are refused"},
+  {"pq-authentication", "Certificates are not post-quantum"},
+  {"pq-key-exchange", "No post-quantum key exchange for browsers"},
+  {"pq-preference", "Server doesn't prefer post-quantum key exchange"},
+  {"tls12", "TLSv1.2 enabled"},
+  {"tls12-p384", "TLSv1.2 does not prefer P-384"},
+  {"tls13", "TLSv1.3 not enabled"},
+  {"weak-certificate", "Weak certificate signature or key"},
+  {"weak-groups", "Weak key exchange groups accepted"},
+  {"ssh-classical-fallback", "SSH classical key exchange still offered"},
+  {"ssh-pq-host-key", "SSH host keys are not post-quantum"},
+  {"ssh-pq-key-exchange", "No standard post-quantum SSH key exchange"},
+  {"ssh-software", "OpenSSH too old for ML-KEM"},
+  {"ssh-weak-host-key", "SSH host keys with SHA-1 or DSA"},
+  {"ssh-weak-key-exchange", "SSH key exchange with SHA-1 or a small group"},
+};
 
 static const struct {
   const char *id;
@@ -879,11 +911,16 @@ static const struct {
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
+/* A short title for a finding id, or NULL if there is no such finding. */
+const char *pqc_finding_title(const char *id) {
+  for (size_t i = 0; i < COUNT(findings_known); i++)
+    if (strcmp(id, findings_known[i].id) == 0)
+      return findings_known[i].title;
+  return NULL;
+}
+
 int pqc_finding_id_known(const char *id) {
-  for (size_t i = 0; i < COUNT(finding_ids); i++)
-    if (strcmp(id, finding_ids[i]) == 0)
-      return 1;
-  return 0;
+  return pqc_finding_title(id) != NULL;
 }
 
 /* Parses a comma-separated list of conditions.  Returns 1, or 0 with a message in 'err'. */
@@ -929,9 +966,9 @@ int pqc_gate_parse(const char *spec, struct pqc_gate *gate, char *err, size_t le
         gate->profiles[gate->n_profiles++] = profile_ids[i].id;
         found = 1;
       }
-    for (size_t i = 0; i < COUNT(finding_ids) && !found; i++)
-      if (strcmp(word, finding_ids[i]) == 0 && gate->n_findings < PQC_GATE_MAX) {
-        gate->findings[gate->n_findings++] = finding_ids[i];
+    for (size_t i = 0; i < COUNT(findings_known) && !found; i++)
+      if (strcmp(word, findings_known[i].id) == 0 && gate->n_findings < PQC_GATE_MAX) {
+        gate->findings[gate->n_findings++] = findings_known[i].id;
         found = 1;
       }
     if (!found) {

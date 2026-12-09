@@ -17,6 +17,8 @@ Changes: The following are a list of changes
 		 > Name and test the draft ML-KEM hybrids registered with IANA: SecP256r1MLKEM512, MLKEM512X25519, curveSM2MLKEM768, MLKEM1024X448 (--pqc)
 		 > Add --fail-on=<conditions> to exit with code 3 when a host is not ready, misses a guidance, or has a given finding
 		 > Add --ssh, and ssh:// lines in --targets files, to assess SSH key exchange and host keys before login
+		 > Add --cbom=<file> to write a CycloneDX 1.6 cryptography bill of materials, for normal scans too
+		 > Add --sarif=<file> to write the --pqc and --ssh findings as SARIF 2.1.0
 		 > Add the post-quantum results to the XML output
 		 > Add JSON output for all scans (--json, --json=<file>)
 		 > Accept options after the host name

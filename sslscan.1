@@ -218,6 +218,16 @@ Output results to an XML file. - can be used to mean stdout.
 Output results to a JSON file. Without a file, or with -, they go to stdout and nothing else does.
 .br
 .TP
+.B \-\-cbom=<file>
+.br
+Write a CycloneDX 1.6 cryptography bill of materials: the protocols, algorithms and certificates of each host, with their NIST post-quantum security categories. - means stdout.
+.br
+.TP
+.B \-\-sarif=<file>
+.br
+Write the FAIL and WARN findings of \fB\-\-pqc\fR or \fB\-\-ssh\fR as a SARIF 2.1.0 log, for code scanning tools. Needs one of those options. - means stdout.
+.br
+.TP
 .B \-\-fail\-on=<list>
 .br
 Exit with code 3 if any host meets one of these comma-separated conditions, and print the reasons on stderr.

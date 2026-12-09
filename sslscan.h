@@ -145,6 +145,7 @@ struct sslCipher
 };
 
 struct pqc_gate;
+struct exporter;
 
 struct sslCheckOptions
 {
@@ -202,6 +203,7 @@ struct sslCheckOptions
     int gate_failed;         /* A host met one of them, so the exit code is 3. */
     struct json *jsonErrors; /* Errors that aren't about one host, or NULL. */
     int jsonResults;         /* How many hosts have been written. */
+    struct exporter *exporter; /* Collects hosts for --cbom and --sarif, or NULL. */
 
     // TCP Connection Variables...
     short h_addrtype;

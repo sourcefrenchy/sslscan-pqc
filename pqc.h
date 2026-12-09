@@ -219,6 +219,7 @@ void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *report);
 const char *pqc_ssh_kex_kind_id(const char *name);
 const char *pqc_ssh_host_key_kind_id(const char *name);
 int pqc_finding_id_known(const char *id);
+const char *pqc_finding_title(const char *id);
 int pqc_gate_parse(const char *spec, struct pqc_gate *gate, char *err, size_t len);
 int pqc_gate_needs_pqc(const struct pqc_gate *gate);
 int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *report, char *why, size_t len);

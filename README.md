@@ -92,6 +92,16 @@ The conditions are `unreachable`; and with `--pqc` or `--ssh` a verdict (`not-re
 
 `results` has one entry for each host, in order. If `connected` is false, `errors` says why. A test that didn't run has no key, while one that found nothing has an empty list. Times are in UTC. `key.bits` is the real size of a certificate's key; for elliptic curves the XML gives half of that. `format` will change if a later version breaks compatibility.
 
+### CBOM and SARIF
+
+    ./sslscan --pqc --targets=hosts.txt --cbom=inventory.cdx.json --sarif=findings.sarif
+
+`--cbom=<file>` writes a [CycloneDX 1.6](https://cyclonedx.org/docs/1.6/json/) cryptography bill of materials: one protocol component for each TLS version or SSH server, with its cipher suites, and the key exchange groups, signature schemes, certificates and SSH algorithms it accepts. Each algorithm has its primitive and, where it has one, its NIST post-quantum security category (`nistQuantumSecurityLevel`: 0 for classical, 3 for ML-KEM-768, 5 for ML-KEM-1024 or ML-DSA-87). It works for normal scans too; with `--pqc` the groups and certificate chains come from the post-quantum checks.
+
+`--sarif=<file>` writes the FAIL findings as errors and the WARN ones as warnings in a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) log, one rule for each finding id. It needs `--pqc` or `--ssh`. Each result points at the endpoint (`https://host:port/` or `ssh://host:port`), not at a file, so tools that place results on source lines may show them without a location. Hosts that can't be reached are left out; use `--fail-on=unreachable` for those.
+
+Both accept `-` for stdout, if no other output uses it, and are written when the scan ends.
+
 The policy is in `pqc.c`. `make check` runs its tests, using `python3` and the `openssl` (3.5 or later) command named by `OPENSSL`.
 
 ## Building

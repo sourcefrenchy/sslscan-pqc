@@ -24,7 +24,7 @@ else
 	PREFIX ?= /usr
 endif
 
-SRCS      = sslscan.c pqc.c json.c
+SRCS      = sslscan.c pqc.c json.c export.c
 BINDIR    = $(PREFIX)/bin
 MANDIR    = $(PREFIX)/share/man
 MAN1DIR   = $(MANDIR)/man1

@@ -105,6 +105,8 @@
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <openssl/ocsp.h>
+#include <openssl/rand.h>
+#include <time.h>
 #ifdef __linux__
     #include <arpa/inet.h>
 #endif
@@ -132,6 +134,7 @@
 #include "json.h"
 #include "sslscan.h"
 #include "pqc.h"
+#include "export.h"
 
 #if OPENSSL_VERSION_NUMBER < 0x30500000L
 #error "OpenSSL 3.5 or later is required!"
@@ -3940,9 +3943,12 @@ static struct sslCheckOptions *json_unfinished = NULL;
 static void jsonWriteHost(struct sslCheckOptions *options) {
   if (options->json == NULL)
     return;
-  fputs(options->jsonResults++ ? ",\n    " : "\n    ", options->jsonOutput);
-  json_write(options->jsonOutput, options->json, 2);
-  fflush(options->jsonOutput);
+  export_host(options->exporter, options->json);
+  if (options->jsonOutput != NULL) {
+    fputs(options->jsonResults++ ? ",\n    " : "\n    ", options->jsonOutput);
+    json_write(options->jsonOutput, options->json, 2);
+    fflush(options->jsonOutput);
+  }
   json_free(options->json);
   options->json = NULL;
 }
@@ -3980,9 +3986,65 @@ static void jsonStart(struct sslCheckOptions *options, const char *path) {
   atexit(jsonFinish);
 }
 
+/* --cbom and --sarif: where to write them, and the options holding the hosts.  Set until they are written. */
+static const char *cbom_path, *sarif_path;
+static char cbom_serial[48], cbom_timestamp[24]; /* Set when the scan starts, while OpenSSL is still there. */
+
+static void cbomIdentify(void) {
+  unsigned char r[16];
+  time_t now = time(NULL);
+  struct tm utc;
+  if (RAND_bytes(r, sizeof(r)) != 1) {
+    fprintf(stderr, "ERROR: No random numbers for the CBOM serial number.\n");
+    exit(1);
+  }
+  r[6] = (r[6] & 0x0f) | 0x40; /* A version 4 UUID (RFC 9562). */
+  r[8] = (r[8] & 0x3f) | 0x80;
+  snprintf(cbom_serial, sizeof(cbom_serial), "urn:uuid:%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+           r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13], r[14], r[15]);
+#ifdef _WIN32
+  gmtime_s(&utc, &now);
+#else
+  gmtime_r(&now, &utc);
+#endif
+  strftime(cbom_timestamp, sizeof(cbom_timestamp), "%Y-%m-%dT%H:%M:%SZ", &utc);
+}
+static struct sslCheckOptions *export_unfinished = NULL;
+
+/* Writes one document to a path, "-" being STDOUT. */
+static void exportWrite(const char *what, const char *path, const struct exporter *e) {
+  FILE *f = strcmp(path, "-") == 0 ? stdout : fopen(path, "w");
+  if (f == NULL) {
+    fprintf(stderr, "ERROR: Could not open %s output file %s.\n", what, path);
+    return;
+  }
+  if (strcmp(what, "CBOM") == 0) {
+    export_write_cbom(f, e, VERSION, cbom_serial, cbom_timestamp);
+  } else
+    export_write_sarif(f, e, VERSION);
+  int failed = ferror(f);
+  if ((f == stdout ? fflush(f) : fclose(f)) != 0 || failed)
+    fprintf(stderr, "ERROR: Could not write all of the %s output.\n", what);
+}
+
+/* Writes --cbom and --sarif.  Called at the end of main, and on exit(), when it runs after jsonFinish because it was registered first. */
+static void exportFinish(void) {
+  struct sslCheckOptions *options = export_unfinished;
+  if (options == NULL)
+    return;
+  export_unfinished = NULL;
+  jsonWriteHost(options); /* A host still being scanned, when there is no JSON output to finish it. */
+  if (cbom_path)
+    exportWrite("CBOM", cbom_path, options->exporter);
+  if (sarif_path)
+    exportWrite("SARIF", sarif_path, options->exporter);
+  export_free(options->exporter);
+  options->exporter = NULL;
+}
+
 /* Connects to the current host and tests it. */
 static void testTarget(struct sslCheckOptions *options) {
-  if (options->jsonOutput != NULL) {
+  if (options->jsonOutput != NULL || options->exporter != NULL) {
     ASN1_TIME *now = X509_gmtime_adj(NULL, 0);
     options->json = json_new_object();
     json_add_string(options->json, "host", options->host);
@@ -4197,6 +4259,12 @@ int main(int argc, char *argv[])
             jsonPath = "-";
         else if (strncmp("--json=", argv[argLoop], 7) == 0)
             jsonPath = argv[argLoop] + 7;
+
+        // CycloneDX CBOM and SARIF output
+        else if (strncmp("--cbom=", argv[argLoop], 7) == 0)
+            cbom_path = argv[argLoop] + 7;
+        else if (strncmp("--sarif=", argv[argLoop], 8) == 0)
+            sarif_path = argv[argLoop] + 8;
 
         // Verbose
         else if (strcmp("--verbose", argv[argLoop]) == 0)
@@ -4526,6 +4594,11 @@ int main(int argc, char *argv[])
         printf_error("These --fail-on conditions need --pqc or --ssh; only 'unreachable' works without them.");
         exit(1);
     }
+    if (sarif_path != NULL && !options->pqc && !options->ssh && mode != mode_help && mode != mode_version)
+    {
+        printf_error("--sarif writes the findings of --pqc or --ssh, so it needs one of them.");
+        exit(1);
+    }
     if (options->gate != NULL && options->gate->n_profiles > 0 && options->ssh && mode != mode_help && mode != mode_version)
     {
         printf_error("--fail-on: guidance ids such as cnsa-2.0 only apply to TLS, not to --ssh.");
@@ -4537,10 +4610,27 @@ int main(int argc, char *argv[])
         printf_error("--ssh can't be combined with --rdp or STARTTLS.");
         exit(1);
     }
-    if (jsonPath != NULL && xmlArg > 0 && strcmp(jsonPath, argv[xmlArg] + 6) == 0 && mode != mode_help)
+    if (mode != mode_help)
     {
-        printf_error("--json and --xml can't both write to %s.", strcmp(jsonPath, "-") == 0 ? "STDOUT" : jsonPath);
-        exit(1);
+        /* No two outputs may share a file, or STDOUT. */
+        const char *names[] = {"--xml", "--json", "--cbom", "--sarif"};
+        const char *paths[] = {xmlArg > 0 ? argv[xmlArg] + 6 : NULL, jsonPath, cbom_path, sarif_path};
+        for (int i = 0; i < 4; i++)
+        {
+            if (paths[i] != NULL && paths[i][0] == '\0')
+            {
+                printf_error("%s needs a file name, or - for STDOUT.", names[i]);
+                exit(1);
+            }
+            for (int j = i + 1; j < 4; j++)
+                if (paths[i] != NULL && paths[j] != NULL && strcmp(paths[i], paths[j]) == 0)
+                {
+                    printf_error("%s and %s can't both write to %s.", names[i], names[j], strcmp(paths[i], "-") == 0 ? "STDOUT" : paths[i]);
+                    exit(1);
+                }
+        }
+        if ((cbom_path != NULL && strcmp(cbom_path, "-") == 0) || (sarif_path != NULL && strcmp(sarif_path, "-") == 0))
+            xml_to_stdout = 1;
     }
 
     // Open XML file output...
@@ -4565,6 +4655,31 @@ int main(int argc, char *argv[])
         fprintf(options->xmlOutput, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<document title=\"SSLScan Results\" version=\"%s\" web=\"http://github.com/rbsec/sslscan\">\n", VERSION);
     }
 
+    if ((cbom_path != NULL || sarif_path != NULL) && (mode == mode_single || mode == mode_multiple))
+    {
+        /* Fail now rather than after the scan if a file can't be written. */
+        const char *paths[] = {cbom_path, sarif_path};
+        for (int i = 0; i < 2; i++)
+        {
+            FILE *f;
+            if (paths[i] == NULL || strcmp(paths[i], "-") == 0)
+                continue;
+            if ((f = fopen(paths[i], "w")) == NULL)
+            {
+                printf_error("Could not open output file %s.", paths[i]);
+                exit(1);
+            }
+            fclose(f);
+        }
+        if ((options->exporter = export_new()) == NULL)
+        {
+            printf_error("Out of memory.");
+            exit(1);
+        }
+        cbomIdentify();
+        export_unfinished = options;
+        atexit(exportFinish);
+    }
     if (jsonPath != NULL && (mode == mode_single || mode == mode_multiple))
         jsonStart(options, jsonPath);
 
@@ -4652,6 +4767,8 @@ int main(int argc, char *argv[])
             printf("  %s--xml=<file>%s         Output results to an XML file. Use - for STDOUT.\n", COL_GREEN, RESET);
             printf("  %s--json%s               Output results as JSON to STDOUT\n", COL_GREEN, RESET);
             printf("  %s--json=<file>%s        Output results to a JSON file\n", COL_GREEN, RESET);
+            printf("  %s--cbom=<file>%s        Write a CycloneDX 1.6 cryptography bill of materials (- for STDOUT)\n", COL_GREEN, RESET);
+            printf("  %s--sarif=<file>%s       Write the --pqc and --ssh findings as SARIF 2.1.0 (- for STDOUT)\n", COL_GREEN, RESET);
             printf("  %s--ssh%s                Assess SSH post-quantum readiness instead of TLS (port 22).\n", COL_GREEN, RESET);
             printf("                       In a --targets file, ssh://host[:port] does this for one line\n");
             printf("  %s--fail-on=<list>%s     Exit with code 3 if a host meets any of these conditions:\n", COL_GREEN, RESET);
@@ -4769,6 +4886,7 @@ int main(int argc, char *argv[])
         fclose(options->xmlOutput);
     }
     jsonFinish();
+    exportFinish(); /* Here too, not only from atexit: options lives on this stack. */
 
     return options->gate_failed ? 3 : 0;
 }

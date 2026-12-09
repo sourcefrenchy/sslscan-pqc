@@ -32,7 +32,41 @@ static void check_text(int line, const char *text, size_t len, const char *want)
 }
 #define CHECK_TEXT(text, want) check_text(__LINE__, text, sizeof(text) - 1, want)
 
+#define EXPECT(cond) do { if (!(cond)) { printf("test_json.c:%d: FAILED: %s\n", __LINE__, #cond); failures++; } } while (0)
+
+static void test_reading(void) {
+  struct json *o = json_new_object();
+  json_add_string(o, "s", "text");
+  json_add_int(o, "n", 7);
+  json_add_bool(o, "t", 1);
+  json_add_bool(o, "f", 0);
+  json_add_string(o, "null", NULL);
+  struct json *a = json_add_array(o, "a");
+  json_add_int(a, NULL, 1);
+  json_add_int(a, NULL, 2);
+
+  EXPECT(strcmp(json_string(json_member(o, "s")), "text") == 0);
+  EXPECT(json_int(json_member(o, "n"), -1) == 7);
+  EXPECT(json_int(json_member(o, "s"), -1) == -1);
+  EXPECT(json_true(json_member(o, "t")) && !json_true(json_member(o, "f")) && !json_true(json_member(o, "n")));
+  EXPECT(json_string(json_member(o, "null")) == NULL);
+  EXPECT(json_string(json_member(o, "n")) == NULL);
+  EXPECT(json_member(o, "missing") == NULL);
+  EXPECT(json_member(a, "s") == NULL); /* Arrays have no members. */
+  EXPECT(json_member(NULL, "s") == NULL && json_first(NULL) == NULL && json_next(NULL) == NULL && json_key(NULL) == NULL);
+  EXPECT(json_first(json_member(o, "s")) == NULL);
+
+  long sum = 0;
+  int count = 0;
+  for (const struct json *n = json_first(json_member(o, "a")); n; n = json_next(n))
+    sum += json_int(n, 0), count++;
+  EXPECT(sum == 3 && count == 2);
+  EXPECT(strcmp(json_key(json_first(o)), "s") == 0);
+  json_free(o);
+}
+
 int main(void) {
+  test_reading();
   struct json *o = json_new_object();
   CHECK(o, "{}");
   json_add_int(o, "n", -5);

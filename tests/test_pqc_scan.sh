@@ -385,7 +385,29 @@ for _ in $(seq 50); do $OPENSSL s_client -connect "localhost:$PORT" </dev/null 2
 printf 'ssh://127.0.0.1:%s\nlocalhost:%s\n' "$SSH_PORT" "$PORT" > "$DIR/targets"
 run "$DIR/p384-root.crt" --targets="$DIR/targets"
 expect '<sshtest host="127.0.0.1"' '<ssh verdict="key-exchange-ready"' '<ssltest host="localhost"' '<pqc verdict="key-exchange-ready"'
+
+# The same targets, as a CycloneDX CBOM and a SARIF log.
+NAME="SSH and TLS targets, --cbom and --sarif"
+run "$DIR/p384-root.crt" --targets="$DIR/targets" --cbom="$DIR/out.cdx.json" --sarif="$DIR/out.sarif"
+if python3 tests/check_export.py "$DIR/out.cdx.json" "$DIR/out.sarif" > "$DIR/export.txt"; then
+  for want in "algorithm mlkem768x25519-sha256 kem 3 768" "algorithm ssh-ed25519 signature 0" "protocol ssh 2.0 protocol:127.0.0.1:$SSH_PORT:SSH" \
+              "protocol tls 1.3 protocol:localhost:$PORT:TLSv1.3" "algorithm X25519MLKEM768 kem 3 768" "algorithm x25519 key-agree 0" \
+              "certificate p384 <int> & co" "algorithm EC P-384 signature 0" "result weak-groups warning https://localhost:$PORT/"; do
+    grep -qF -- "$want" "$DIR/export.txt" || { echo "FAILED $NAME: expected $want"; sed 's/^/    /' "$DIR/export.txt"; failures=$((failures + 1)); }
+  done
+  # INFO and PASS findings stay out of SARIF, and the SSH server has nothing worse.
+  grep -q '^result .* ssh://127.0.0.1' "$DIR/export.txt" && { echo "FAILED $NAME: unexpected SSH result"; failures=$((failures + 1)); }
+else
+  echo "FAILED $NAME:"; sed 's/^/    /' "$DIR/export.txt"; failures=$((failures + 1))
+fi
 kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+
+NAME="--sarif without --pqc or --ssh"
+"$SSLSCAN" --sarif="$DIR/x.sarif" localhost:1 > "$DIR/out.txt" 2>&1
+[ $? = 1 ] && grep -q 'needs one of them' "$DIR/out.txt" || { echo "FAILED $NAME"; cat "$DIR/out.txt"; failures=$((failures + 1)); }
+NAME="--cbom and --json both on STDOUT"
+"$SSLSCAN" --json --cbom=- localhost:1 > "$DIR/out.txt" 2>&1
+[ $? = 1 ] && grep -q "can't both write to STDOUT" "$DIR/out.txt" || { echo "FAILED $NAME"; cat "$DIR/out.txt"; failures=$((failures + 1)); }
 
 [ "$failures" -eq 0 ] && echo "test_pqc_scan: all tests passed"
 exit $((failures != 0))

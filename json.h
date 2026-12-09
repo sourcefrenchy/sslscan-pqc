@@ -38,6 +38,15 @@ struct json *json_get_array(struct json *parent, const char *key);
 struct json *json_add_item(struct json *parent, const char *key);
 int json_is_empty(const struct json *node);
 
+/* Reading.  All of these accept NULL and return NULL (or the default) when the node is missing or of another type. */
+const struct json *json_member(const struct json *object, const char *key);
+const struct json *json_first(const struct json *container); /* First member or element. */
+const struct json *json_next(const struct json *node);
+const char *json_key(const struct json *node);
+const char *json_string(const struct json *node);               /* Strings only. */
+long json_int(const struct json *node, long otherwise);
+int json_true(const struct json *node);                          /* 1 only for the value true. */
+
 /* Writes a node, indented as if it were 'depth' levels deep, without a final newline. */
 void json_write(FILE *f, const struct json *node, int depth);
 

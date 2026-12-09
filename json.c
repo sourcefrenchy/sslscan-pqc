@@ -225,3 +225,36 @@ void json_write(FILE *f, const struct json *node, int depth) {
     fprintf(f, "\n%*s", 2 * depth, "");
   fputc(brackets[1], f);
 }
+
+const struct json *json_member(const struct json *object, const char *key) {
+  if (object == NULL || object->type != JSON_OBJECT || key == NULL)
+    return NULL;
+  for (const struct json *n = object->first; n; n = n->next)
+    if (n->key != NULL && strcmp(n->key, key) == 0)
+      return n;
+  return NULL;
+}
+
+const struct json *json_first(const struct json *container) {
+  return container != NULL && (container->type == JSON_OBJECT || container->type == JSON_ARRAY) ? container->first : NULL;
+}
+
+const struct json *json_next(const struct json *node) {
+  return node ? node->next : NULL;
+}
+
+const char *json_key(const struct json *node) {
+  return node ? node->key : NULL;
+}
+
+const char *json_string(const struct json *node) {
+  return node != NULL && node->type == JSON_STRING ? node->text : NULL;
+}
+
+long json_int(const struct json *node, long otherwise) {
+  return node != NULL && node->type == JSON_INT ? node->number : otherwise;
+}
+
+int json_true(const struct json *node) {
+  return node != NULL && node->type == JSON_BOOL && node->number != 0;
+}
