@@ -950,24 +950,25 @@ int pqc_gate_needs_pqc(const struct pqc_gate *gate) {
   return gate->verdicts != 0 || gate->min_severity >= 0 || gate->n_profiles > 0 || gate->n_findings > 0;
 }
 
-static void append(char *why, size_t len, const char *fmt, const char *arg) {
+/* Adds "<what><suffix>" to a comma-separated list. */
+static void append(char *why, size_t len, const char *what, const char *suffix) {
   size_t used = strlen(why);
   if (used < len)
-    snprintf(why + used, len - used, fmt, used ? ", " : "", arg);
+    snprintf(why + used, len - used, "%s%s%s", used ? ", " : "", what, suffix);
 }
 
 /* Returns 1 if the report meets a condition, and lists the conditions met in 'why'. */
 int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *rep, char *why, size_t len) {
   why[0] = '\0';
   if (gate->verdicts & (1u << rep->verdict))
-    append(why, len, "%sverdict %s", pqc_verdict_id(rep->verdict));
+    append(why, len, "verdict ", pqc_verdict_id(rep->verdict));
 
   for (int i = 0; i < gate->n_profiles; i++)
     for (size_t j = 0; j < COUNT(profile_ids); j++)
       if (strcmp(gate->profiles[i], profile_ids[j].id) == 0) {
         const struct pqc_profile *p = (const struct pqc_profile *)((const char *)rep + profile_ids[j].offset);
         if (p->result != PQC_YES) /* An unknown result is not a pass. */
-          append(why, len, "%s%s not met", profile_ids[j].id);
+          append(why, len, profile_ids[j].id, " not met");
       }
 
   for (int i = 0; i < rep->n_findings; i++) {
@@ -976,7 +977,7 @@ int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *rep, ch
     for (int j = 0; j < gate->n_findings; j++)
       listed |= strcmp(f->id, gate->findings[j]) == 0;
     if ((listed && f->severity >= PQC_WARN) || (gate->min_severity >= 0 && (int)f->severity >= gate->min_severity))
-      append(why, len, "%s%s", f->id);
+      append(why, len, f->id, "");
   }
   return why[0] != '\0';
 }

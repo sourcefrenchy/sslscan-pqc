@@ -7864,7 +7864,11 @@ static void sshPrintList(struct sslCheckOptions *options, struct json *parent, c
       if (strcmp(k, "marker") != 0) {
         const char *color = strcmp(k, "mlkem") == 0 || strcmp(k, "pq") == 0 ? COL_GREEN : strcmp(k, "weak") == 0 ? COL_RED : (k[0] && strcmp(k, "classical") != 0) ? COL_YELLOW : "";
         printf("  %s%-40s%s %s\n", color, name, RESET, k);
-        printf_xml("   <%s name=\"%s\"%s%s%s />\n", xml, name, k[0] ? " kind=\"" : "", k, k[0] ? "\"" : "");
+        if (options->xmlOutput) { /* The names come from the server. */
+          fprintf(options->xmlOutput, "   <%s name=\"", xml);
+          pqcXmlText(options->xmlOutput, name);
+          fprintf(options->xmlOutput, "\"%s%s%s />\n", k[0] ? " kind=\"" : "", k, k[0] ? "\"" : "");
+        }
         if (k[0]) {
           struct json *item = json_add_item(parent, key);
           json_add_string(item, "name", name);
@@ -7902,10 +7906,21 @@ int testSSH(struct sslCheckOptions *options) {
 
   struct json *json = json_add_object(options->json, "ssh");
   if (!ok) {
-    printf_error("%s:%d did not answer as an SSH server%s%s.", options->host, options->port, ssh->banner[0] ? ": " : "", ssh->banner);
+    /* The banner comes from the server, so it stays out of the error's CDATA section. */
+    printf_error("%s:%d did not answer as an SSH server.", options->host, options->port);
+    if (ssh->banner[0])
+      printf("Server: %s\n", ssh->banner);
     json_add_string(json, "banner", ssh->banner[0] ? ssh->banner : NULL);
     json_add_string(json, "verdict", pqc_verdict_id(PQC_INCONCLUSIVE));
-    printf_xml("  <ssh verdict=\"%s\" />\n </sshtest>\n", pqc_verdict_id(PQC_INCONCLUSIVE));
+    if (options->xmlOutput) {
+      fprintf(options->xmlOutput, "  <ssh verdict=\"%s\"", pqc_verdict_id(PQC_INCONCLUSIVE));
+      if (ssh->banner[0]) {
+        fprintf(options->xmlOutput, " banner=\"");
+        pqcXmlText(options->xmlOutput, ssh->banner);
+        fprintf(options->xmlOutput, "\"");
+      }
+      fprintf(options->xmlOutput, " />\n </sshtest>\n");
+    }
     if (options->gate != NULL && (options->gate->unreachable || (options->gate->verdicts & (1u << PQC_INCONCLUSIVE))))
       gateFailed(options, "no SSH answer");
     FREE(ssh);

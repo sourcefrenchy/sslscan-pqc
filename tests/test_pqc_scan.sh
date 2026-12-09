@@ -333,16 +333,24 @@ expect_exit 3
 
 for mode in no-kexinit huge-packet ssh1; do
   ssh_scan "SSH, broken server ($mode)" "SSH-2.0-test" "curve25519-sha256" "ssh-ed25519" $mode --fail-on=inconclusive
-  expect '<ssh verdict="inconclusive" />'
+  expect '<ssh verdict="inconclusive"'
   expect_exit 3
 done
+
+# Names and banners come from the server; the XML must stay well-formed (run() checks it with xmllint).
+ssh_scan "SSH, markup in names" 'SSH-2.0-x]]></error><evil a="1">' 'mlkem768x25519-sha256,<evil>&"x"' 'ssh-ed25519' normal
+expect 'name="&lt;evil&gt;&amp;&quot;x&quot;"' 'banner="SSH-2.0-x]]&gt;&lt;/error&gt;&lt;evil a=&quot;1&quot;&gt;"'
+refuse '<evil'
+ssh_scan "SSH, markup in a banner without KEXINIT" 'SSH-2.0-x]]></error><evil>' 'curve25519-sha256' 'ssh-ed25519' no-kexinit
+expect '<ssh verdict="inconclusive" banner="SSH-2.0-x]]&gt;&lt;/error&gt;&lt;evil&gt;" />'
+refuse '<evil'
 
 NAME="SSH, not an SSH server"
 PORT=$((PORT + 1))
 $OPENSSL s_server -accept "$PORT" -quiet $(chain p384) >/dev/null 2>&1 & SERVER=$!
 for _ in $(seq 50); do $OPENSSL s_client -connect "localhost:$PORT" </dev/null 2>&1 | grep -q '^CONNECTED' && break; sleep 0.1; done
 run "$DIR/none" --ssh "localhost:$PORT"
-expect '<ssh verdict="inconclusive" />'
+expect '<ssh verdict="inconclusive"'
 kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; SERVER=
 
 # A real OpenSSH server, if there is one.  It runs without root, and only gets as far as key exchange.
