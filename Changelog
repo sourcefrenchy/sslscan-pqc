@@ -14,6 +14,7 @@ Changes: The following are a list of changes
 		 > Recognise composite ML-DSA certificates (RFC 10073), which OpenSSL can't read yet (--pqc)
 		 > Report servers with only ML-DSA certificates as refusing browsers, not as a key exchange problem (--pqc)
 		 > Check whether a client that sends only an X25519 key share is asked to retry with X25519MLKEM768 (--pqc)
+		 > Name and test the draft ML-KEM hybrids registered with IANA: SecP256r1MLKEM512, MLKEM512X25519, curveSM2MLKEM768, MLKEM1024X448 (--pqc)
 		 > Add the post-quantum results to the XML output
 		 > Add JSON output for all scans (--json, --json=<file>)
 		 > Accept options after the host name

@@ -6730,6 +6730,11 @@ static int pqcAppendKeyShare(bs *out, uint16_t group) {
     case GROUP_SECP256R1MLKEM768: curve = "P-256"; mlkem = 768; break;
     case GROUP_SECP384R1MLKEM1024: curve = "P-384"; mlkem = 1024; break;
     case GROUP_X25519MLKEM768: curve = "X25519"; mlkem = 768; mlkem_first = true; break;
+    /* Hybrids only defined in Internet-Drafts, with the share order each one specifies. */
+    case GROUP_SECP256R1MLKEM512: curve = "P-256"; mlkem = 512; break;
+    case GROUP_MLKEM512X25519: curve = "X25519"; mlkem = 512; mlkem_first = true; break;
+    case GROUP_CURVESM2MLKEM768: curve = "SM2"; mlkem = 768; break;
+    case GROUP_MLKEM1024X448: curve = "X448"; mlkem = 1024; mlkem_first = true; break;
     /* Draft Kyber public keys have the same format as ML-KEM ones.  X25519Kyber768Draft00 put X25519 first. */
     case GROUP_X25519KYBER768: curve = "X25519"; mlkem = 768; break;
     case GROUP_SECP256R1KYBER768: curve = "P-256"; mlkem = 768; break;
@@ -7447,8 +7452,8 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
   printf("TLSv1.3 key exchange groups:\n");
   for (int i = 0; i < facts->n_groups; i++) {
     const struct pqc_group *g = pqc_group_lookup(facts->groups[i]);
-    static const char *kinds[] = {"classical", "hybrid post-quantum", "pure post-quantum", "obsolete draft"};
-    static const char *kind_ids[] = {"classical", "hybrid", "pure", "obsolete"};
+    static const char *kinds[] = {"classical", "hybrid post-quantum", "pure post-quantum", "obsolete draft", "draft hybrid post-quantum"};
+    static const char *kind_ids[] = {"classical", "hybrid", "pure", "obsolete", "draft"};
     const char *color = pqc_group_is_standard_pq(g->id) ? COL_GREEN : (g->kind == PQC_GROUP_OBSOLETE ? COL_RED : "");
     printf("  %s%-26s%s %s\n", color, g->name, RESET, kinds[g->kind]);
     printf_xml("   <pqc-group id=\"0x%04x\" name=\"%s\" kind=\"%s\" />\n", g->id, g->name, kind_ids[g->kind]);
@@ -7552,7 +7557,8 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
 int testPQC(struct sslCheckOptions *options) {
   static const uint16_t all_groups[] = {
     GROUP_X25519MLKEM768, GROUP_SECP256R1MLKEM768, GROUP_SECP384R1MLKEM1024, GROUP_MLKEM512, GROUP_MLKEM768, GROUP_MLKEM1024,
-    GROUP_X25519KYBER768, GROUP_SECP256R1KYBER768, GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1, GROUP_SECP521R1,
+    GROUP_X25519KYBER768, GROUP_SECP256R1KYBER768, GROUP_SECP256R1MLKEM512, GROUP_MLKEM512X25519, GROUP_CURVESM2MLKEM768, GROUP_MLKEM1024X448,
+    GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1, GROUP_SECP521R1,
     GROUP_X448, GROUP_FFDHE2048, GROUP_FFDHE3072, GROUP_FFDHE4096};
   /* What current browsers offer, in their order. */
   static const uint16_t browser_groups[] = {GROUP_X25519MLKEM768, GROUP_X25519, GROUP_SECP256R1, GROUP_SECP384R1};

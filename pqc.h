@@ -37,6 +37,10 @@
 #define GROUP_SECP256R1MLKEM768 0x11eb
 #define GROUP_X25519MLKEM768 0x11ec
 #define GROUP_SECP384R1MLKEM1024 0x11ed
+#define GROUP_SECP256R1MLKEM512 0x11e9
+#define GROUP_MLKEM512X25519 0x11ea
+#define GROUP_CURVESM2MLKEM768 0x11ee
+#define GROUP_MLKEM1024X448 0x11ef
 #define GROUP_X25519KYBER768 0x6399
 #define GROUP_SECP256R1KYBER768 0x639a
 
@@ -45,6 +49,7 @@ enum pqc_group_kind {
   PQC_GROUP_HYBRID,   /* RFC 10024 hybrids. */
   PQC_GROUP_PURE,     /* Pure ML-KEM. */
   PQC_GROUP_OBSOLETE, /* Pre-standard Kyber; current clients no longer offer it. */
+  PQC_GROUP_DRAFT,    /* ML-KEM hybrids registered with IANA but only defined in Internet-Drafts. */
 };
 
 struct pqc_group {

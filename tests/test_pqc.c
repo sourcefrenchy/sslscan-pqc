@@ -236,6 +236,26 @@ static void test_hrr_upgrade(void) {
   CHECK(severity(&r, "hrr-upgrade") < 0);
 }
 
+/* Names from the IANA registry.  Draft hybrids are post-quantum, but no guidance relies on them. */
+static void test_draft_groups(void) {
+  CHECK(strcmp(pqc_group_name(0x11e9), "SecP256r1MLKEM512") == 0);
+  CHECK(strcmp(pqc_group_name(0x11ea), "MLKEM512X25519") == 0);
+  CHECK(strcmp(pqc_group_name(0x11ee), "curveSM2MLKEM768") == 0);
+  CHECK(strcmp(pqc_group_name(0x11ef), "MLKEM1024X448") == 0);
+  CHECK(pqc_group_lookup(0x11ef)->kind == PQC_GROUP_DRAFT);
+  CHECK(!pqc_group_is_standard_pq(0x11ef));
+
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.n_groups = 0;
+  f.groups[f.n_groups++] = GROUP_X25519;
+  f.groups[f.n_groups++] = GROUP_MLKEM1024X448;
+  f.browser_group = f.reversed_group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_NOT_READY);
+  CHECK(r.nist_kex.result != PQC_YES);
+}
+
 static void test_server_ignores_pq(void) {
   struct pqc_facts f = good_site();
   struct pqc_report r;
@@ -762,6 +782,7 @@ int main(void) {
   test_composite_chain();
   test_mldsa_only_server();
   test_hrr_upgrade();
+  test_draft_groups();
   test_server_ignores_pq();
   test_legacy_protocols();
   test_cnsa2_server();
