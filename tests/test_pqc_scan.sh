@@ -165,6 +165,21 @@ scan "expired root" "$DIR/mldsa-expired-root.crt" $(chain mldsa) -tls1_3 -groups
 expect 'id="chain-invalid" severity="warn"' 'certificate has expired' 'id="cnsa-2.0" met="yes"'
 refuse 'the root CA was not seen' 'id="p256-ca" severity="warn"'
 
+scan "ML-DSA certificate only" "$DIR/mldsa-root.crt" $(chain mldsa)
+expect 'id="pq-auth-only" severity="warn"'
+refuse 'id="pq-key-exchange"'
+
+# OpenSSL can't use a composite key yet: the server only sends it, at security level 0 so that it accepts it.
+cat "$DIR/mldsa-int.crt" tests/composite-mldsa65-p384.pem > "$DIR/composite-chain.crt"
+scan "composite ML-DSA certificate in the chain" "$DIR/none" -cert "$DIR/mldsa.crt" -key "$DIR/mldsa.key" -cert_chain "$DIR/composite-chain.crt" -cipher DEFAULT@SECLEVEL=0
+expect 'MLDSA65-ECDSA-P384-SHA512'
+
+scan "hybrid in a tuple of its own" "$DIR/p384-root.crt" $(chain p384) -groups 'X25519MLKEM768/X25519:P-256'
+refuse 'id="hrr-upgrade"'
+
+scan "hybrid and X25519 in one tuple" "$DIR/p384-root.crt" $(chain p384) -groups 'X25519MLKEM768:X25519:P-256'
+expect 'id="hrr-upgrade" severity="info"'
+
 scan "two certificates" "$DIR/p384-root.crt" $(chain p384) -dcert "$DIR/mldsa.crt" -dkey "$DIR/mldsa.key" -dcert_chain "$DIR/mldsa-int.crt"
 expect 'client="browsers" trusted="1"' 'client="ML-DSA clients"'
 

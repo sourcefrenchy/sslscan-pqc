@@ -172,6 +172,70 @@ static void test_chain_that_does_not_verify(void) {
   CHECK(severity(&r, "chain-invalid") < 0);
 }
 
+static void test_composite_oids(void) {
+  char name[48];
+  CHECK(pqc_composite_mldsa("1.3.6.1.5.5.7.6.37", name, sizeof(name)) == 44);
+  CHECK(strcmp(name, "MLDSA44-RSA2048-PSS-SHA256") == 0);
+  CHECK(pqc_composite_mldsa("1.3.6.1.5.5.7.6.46", name, sizeof(name)) == 65);
+  CHECK(strcmp(name, "MLDSA65-ECDSA-P384-SHA512") == 0);
+  CHECK(pqc_composite_mldsa("1.3.6.1.5.5.7.6.54", name, sizeof(name)) == 87);
+  CHECK(pqc_composite_mldsa("1.3.6.1.5.5.7.6.36", name, sizeof(name)) == 0);
+  CHECK(pqc_composite_mldsa("1.3.6.1.5.5.7.6.55", name, sizeof(name)) == 0);
+  CHECK(pqc_composite_mldsa("1.3.6.1.5.5.7.6.370", name, sizeof(name)) == 0);
+  CHECK(pqc_composite_mldsa("2.16.840.1.101.3.4.3.18", name, sizeof(name)) == 0);
+}
+
+/* A composite ML-DSA chain is post-quantum, but CNSA 2.0 wants ML-DSA-87 on its own. */
+static void test_composite_chain(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  for (int i = 0; i < 3; i++) {
+    f.chains[0].certs[i].key_type = PQC_KEY_COMPOSITE;
+    f.chains[0].certs[i].key_bits = 87;
+    f.chains[0].certs[i].sig_is_pq = 1;
+    snprintf(f.chains[0].certs[i].sig_name, sizeof(f.chains[0].certs[i].sig_name), "MLDSA87-ECDSA-P384-SHA512");
+  }
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "pq-authentication") == PQC_PASS);
+  CHECK(r.nist_sig.result == PQC_YES);
+  CHECK(r.cnsa2.result != PQC_YES);
+  CHECK(severity(&r, "leaf-key") < 0);
+}
+
+/* Browsers are refused because they don't offer ML-DSA, not because of key exchange. */
+static void test_mldsa_only_server(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.browser_group = 0;
+  f.chains[0].label = "ML-DSA clients";
+  for (int i = 0; i < 3; i++)
+    f.chains[0].certs[i] = cert("mldsa", PQC_KEY_MLDSA, 87, 0, i == 2);
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "pq-auth-only") == PQC_WARN);
+  CHECK(severity(&r, "pq-key-exchange") < 0);
+
+  /* With a classical certificate among them, the cause is unknown again. */
+  f.n_chains = 2;
+  f.chains[1] = good_site().chains[0];
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "pq-auth-only") < 0);
+  CHECK(severity(&r, "pq-key-exchange") == PQC_WARN);
+}
+
+static void test_hrr_upgrade(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  f.hrr_upgrade = -1;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "hrr-upgrade") == PQC_INFO);
+  f.hrr_upgrade = 1;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "hrr-upgrade") < 0);
+  f.hrr_upgrade = 0; /* Not tested. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "hrr-upgrade") < 0);
+}
+
 static void test_server_ignores_pq(void) {
   struct pqc_facts f = good_site();
   struct pqc_report r;
@@ -694,6 +758,10 @@ int main(void) {
   test_private_p256_ca();
   test_incomplete_chain_is_unknown();
   test_chain_that_does_not_verify();
+  test_composite_oids();
+  test_composite_chain();
+  test_mldsa_only_server();
+  test_hrr_upgrade();
   test_server_ignores_pq();
   test_legacy_protocols();
   test_cnsa2_server();

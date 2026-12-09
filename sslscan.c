@@ -7035,10 +7035,30 @@ static void pqcDescribeCert(X509 *x, struct pqc_cert *c, int is_leaf) {
         c->key_type = PQC_KEY_EDDSA;
     }
   }
+  if (c->key_type == PQC_KEY_OTHER) {
+    /* OpenSSL can't read composite ML-DSA keys yet, but their OID says what they are. */
+    const ASN1_OBJECT *key_oid = NULL;
+    char oid[80], composite[48];
+    if (X509_PUBKEY_get0_param((ASN1_OBJECT **)&key_oid, NULL, NULL, NULL, X509_get_X509_PUBKEY(x)) == 1 && key_oid != NULL &&
+        OBJ_obj2txt(oid, sizeof(oid), key_oid, 1) > 0 && (c->key_bits = pqc_composite_mldsa(oid, composite, sizeof(composite))) != 0) {
+      c->key_type = PQC_KEY_COMPOSITE;
+      snprintf(c->key_name, sizeof(c->key_name), "%s", composite);
+    }
+  }
 
   const char *sig = OBJ_nid2ln(X509_get_signature_nid(x));
   pqcCopyPrintable(c->sig_name, sizeof(c->sig_name), sig ? sig : "unknown");
   c->sig_is_pq = strncmp(c->sig_name, "ML-DSA-", 7) == 0 || strncmp(c->sig_name, "SLH-DSA-", 8) == 0;
+  if (X509_get_signature_nid(x) == NID_undef) {
+    const X509_ALGOR *alg = NULL;
+    const ASN1_OBJECT *sig_oid = NULL;
+    char oid[80];
+    X509_get0_signature(NULL, &alg, x);
+    if (alg != NULL)
+      X509_ALGOR_get0(&sig_oid, NULL, NULL, alg);
+    if (sig_oid != NULL && OBJ_obj2txt(oid, sizeof(oid), sig_oid, 1) > 0)
+      c->sig_is_pq = pqc_composite_mldsa(oid, c->sig_name, sizeof(c->sig_name)) != 0;
+  }
   if (X509_get_signature_info(x, &md_nid, &pk_nid, NULL, NULL) && md_nid != NID_undef) {
     const EVP_MD *md = EVP_get_digestbynid(md_nid);
     c->sig_hash_bits = md ? EVP_MD_get_size(md) * 8 : 0;
@@ -7604,6 +7624,14 @@ int testPQC(struct sslCheckOptions *options) {
     const struct pqc_hello reversed = {reversed_groups, reversed_shares, COUNT(reversed_groups), COUNT(reversed_shares), tls13_ciphers, false, true, 0, false};
     if (pqcProbe(options, &reversed, &tally, &sh))
       facts->reversed_group = sh.group;
+
+    /* Some clients list the hybrid but send only an X25519 share, to keep their first message small. */
+    if (pqc_group_is_standard_pq(facts->browser_group)) {
+      static const uint16_t hrr_groups[] = {GROUP_X25519MLKEM768, GROUP_X25519}, hrr_shares[] = {GROUP_X25519};
+      const struct pqc_hello no_pq_share = {hrr_groups, hrr_shares, COUNT(hrr_groups), COUNT(hrr_shares), tls13_ciphers, false, true, 0, false};
+      if (pqcProbe(options, &no_pq_share, &tally, &sh) && sh.is_tls13)
+        facts->hrr_upgrade = sh.is_hrr && sh.group == GROUP_X25519MLKEM768 ? 1 : (sh.group == GROUP_X25519 ? -1 : 0);
+    }
 
     /* Use a group the server is known to accept, so that only the cipher suite is being tested. */
     if (facts->n_groups > 0) {

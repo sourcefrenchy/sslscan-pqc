@@ -1,6 +1,8 @@
 /* Post-quantum readiness policy.  See pqc.h. */
 #include <stdarg.h>
 #include <stdio.h>
+#include <ctype.h>
+#include <stdlib.h>
 #include <string.h>
 #ifndef _MSC_VER
 #include <strings.h>
@@ -48,6 +50,29 @@ const struct pqc_group *pqc_group_lookup(uint16_t id) {
 const char *pqc_group_name(uint16_t id) {
   const struct pqc_group *g = pqc_group_lookup(id);
   return g ? g->name : (id ? "unknown" : "none");
+}
+
+/* Composite ML-DSA (RFC 10073, section 6).  The same OID names the key and the signature.  OpenSSL doesn't
+ * know these yet, so they are recognised by number.  Returns the ML-DSA level, or 0 if the OID is not one. */
+int pqc_composite_mldsa(const char *oid, char *name, size_t len) {
+  static const char *const names[] = {
+    "MLDSA44-RSA2048-PSS-SHA256", "MLDSA44-RSA2048-PKCS15-SHA256", "MLDSA44-Ed25519-SHA512", "MLDSA44-ECDSA-P256-SHA256",
+    "MLDSA65-RSA3072-PSS-SHA512", "MLDSA65-RSA3072-PKCS15-SHA512", "MLDSA65-RSA4096-PSS-SHA512", "MLDSA65-RSA4096-PKCS15-SHA512",
+    "MLDSA65-ECDSA-P256-SHA512", "MLDSA65-ECDSA-P384-SHA512", "MLDSA65-ECDSA-brainpoolP256r1-SHA512", "MLDSA65-Ed25519-SHA512",
+    "MLDSA87-ECDSA-P384-SHA512", "MLDSA87-ECDSA-brainpoolP384r1-SHA512", "MLDSA87-Ed448-SHAKE256", "MLDSA87-RSA3072-PSS-SHA512",
+    "MLDSA87-RSA4096-PSS-SHA512", "MLDSA87-ECDSA-P521-SHA512"};
+  static const char prefix[] = "1.3.6.1.5.5.7.6.";
+  char *end = NULL;
+
+  if (oid == NULL || strncmp(oid, prefix, sizeof(prefix) - 1) != 0 || !isdigit((unsigned char)oid[sizeof(prefix) - 1]))
+    return 0;
+  long arc = strtol(oid + sizeof(prefix) - 1, &end, 10);
+  if (*end != '\0' || arc < 37 || arc > 54)
+    return 0;
+  const char *n = names[arc - 37];
+  if (name != NULL && len > 0)
+    snprintf(name, len, "%s", n);
+  return atoi(n + 5);
 }
 
 int pqc_group_is_standard_pq(uint16_t id) {
@@ -242,7 +267,7 @@ static int has_kind(const struct pqc_facts *f, enum pqc_group_kind kind) {
 }
 
 static int key_is_pq(const struct pqc_cert *c) {
-  return c->key_type == PQC_KEY_MLDSA || c->key_type == PQC_KEY_SLHDSA;
+  return c->key_type == PQC_KEY_MLDSA || c->key_type == PQC_KEY_SLHDSA || c->key_type == PQC_KEY_COMPOSITE;
 }
 
 /* CNSA 1.0 keys: P-384 only, or RSA of at least 3072 bits (PP-26-4956, table II). */
@@ -260,6 +285,14 @@ static int key_is_strong(const struct pqc_cert *c) {
 /* A root's signature over itself is not a security boundary, so it is never judged. */
 static int signature_matters(const struct pqc_chain *ch, int i) {
   return !(ch->certs[i].self_signed && i == ch->n_certs - 1 && i > 0);
+}
+
+/* Every certificate the server offered has a post-quantum key, so clients that offer only classical signatures are refused. */
+static int only_pq_certificates(const struct pqc_facts *f) {
+  for (int i = 0; i < f->n_chains; i++)
+    if (!key_is_pq(&f->chains[i].certs[0]))
+      return 0;
+  return f->n_chains > 0;
 }
 
 static int chain_is_pq(const struct pqc_chain *ch) {
@@ -466,12 +499,19 @@ static int assess_key_exchange(const struct pqc_facts *f, struct pqc_report *rep
   else if (f->browser_group != 0)
     add(rep, "pq-key-exchange", PQC_FAIL, "Enable X25519MLKEM768 and put it first. It is the hybrid that browsers offer.", SRC_CHROME,
         "Post-quantum groups are enabled, but a current browser still gets %s", pqc_group_name(f->browser_group));
+  else if (has_group(f, GROUP_X25519MLKEM768) && only_pq_certificates(f))
+    add(rep, "pq-auth-only", PQC_WARN, "If browsers or other clients without ML-DSA must connect, also serve an RSA or ECDSA certificate; the server picks one by what the client offers. Otherwise check that every client supports ML-DSA.", NULL,
+        "Only clients that offer ML-DSA signatures can connect, so browsers are refused. Their key exchange would be accepted");
   else if (has_group(f, GROUP_X25519MLKEM768))
     add(rep, "pq-key-exchange", PQC_WARN, "If browsers must connect, check that there is an RSA or ECDSA certificate and that they can use TLSv1.3.", NULL,
         "Post-quantum key exchange works, but not for a client that offers exactly what a browser does");
   else
     add(rep, "pq-key-exchange", PQC_FAIL, "Enable X25519MLKEM768. It is the hybrid that browsers offer.", SRC_CHROME,
         "Post-quantum groups are enabled, but none that a current browser offers over TLSv1.3");
+
+  if (browser_pq && f->hrr_upgrade < 0)
+    add(rep, "hrr-upgrade", PQC_INFO, "Optional: with OpenSSL 3.5 or later, put X25519MLKEM768 in a tuple of its own ahead of the classical groups, such as 'X25519MLKEM768 / X25519:P-256'. It costs those clients a round trip.", SRC_RFC,
+        "A client that lists X25519MLKEM768 but sends only an X25519 key share gets classical key exchange, not a request to retry. Browsers send both shares and are not affected");
 
   if (browser_pq && f->reversed_group != 0 && !pqc_group_is_standard_pq(f->reversed_group))
     add(rep, "pq-preference", PQC_WARN, "Make the server prefer its post-quantum groups over the client's order.", SRC_NCSC,

@@ -53,13 +53,13 @@ struct pqc_group {
   enum pqc_group_kind kind;
 };
 
-enum pqc_key_type { PQC_KEY_OTHER, PQC_KEY_RSA, PQC_KEY_EC, PQC_KEY_EDDSA, PQC_KEY_MLDSA, PQC_KEY_SLHDSA };
+enum pqc_key_type { PQC_KEY_OTHER, PQC_KEY_RSA, PQC_KEY_EC, PQC_KEY_EDDSA, PQC_KEY_MLDSA, PQC_KEY_SLHDSA, PQC_KEY_COMPOSITE };
 
 struct pqc_cert {
   char subject[128];
   char key_name[48];      /* For display: "RSA 2048", "EC P-256", "ML-DSA-65"... */
   enum pqc_key_type key_type;
-  int key_bits;           /* RSA modulus or EC field size; 44/65/87 for ML-DSA. */
+  int key_bits;           /* RSA modulus or EC field size; 44/65/87 for ML-DSA and composite ML-DSA. */
   int is_p256;            /* NIST P-256 specifically, not just any 256-bit curve. */
   int is_nist_curve;      /* P-256, P-384 or P-521. */
   char sig_name[64];
@@ -113,6 +113,7 @@ struct pqc_facts {
   uint16_t groups[PQC_MAX_GROUPS]; /* TLSv1.3 groups the server accepted. */
   uint16_t browser_group; /* Group negotiated with a current browser's offer; 0 if none. */
   uint16_t reversed_group;/* Group negotiated when the client lists classical groups first; 0 if none. */
+  int hrr_upgrade;        /* A client that lists X25519MLKEM768 but sends only an X25519 key share is asked to retry with it: 1 yes, -1 no, 0 not known. */
   int chacha20;           /* TLS_CHACHA20_POLY1305_SHA256 accepted. */
   int early_data;         /* The server offers 0-RTT. */
   int unanswered;         /* Tests that got no answer, even when repeated. */
@@ -179,6 +180,7 @@ struct pqc_server_hello {
 
 const struct pqc_group *pqc_group_lookup(uint16_t id);
 const char *pqc_group_name(uint16_t id);
+int pqc_composite_mldsa(const char *oid, char *name, size_t len);
 int pqc_group_is_standard_pq(uint16_t id);
 int pqc_parse_server_hello(const unsigned char *record, size_t len, struct pqc_server_hello *out);
 void pqc_parse_http_headers(const char *response, struct pqc_software *out);
