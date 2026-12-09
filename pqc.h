@@ -183,6 +183,17 @@ struct pqc_server_hello {
   uint16_t group; /* 0 if there was no key_share extension. */
 };
 
+/* Conditions for --fail-on.  The ids point into static tables. */
+#define PQC_GATE_MAX 32
+struct pqc_gate {
+  unsigned verdicts;      /* Bit (1 << verdict) set for each verdict that fails. */
+  int unreachable;        /* Fail when a host can't be scanned. */
+  int min_severity;       /* Fail on a finding at least this severe, or -1. */
+  int n_profiles, n_findings;
+  const char *profiles[PQC_GATE_MAX];
+  const char *findings[PQC_GATE_MAX];
+};
+
 const struct pqc_group *pqc_group_lookup(uint16_t id);
 const char *pqc_group_name(uint16_t id);
 int pqc_composite_mldsa(const char *oid, char *name, size_t len);
@@ -194,5 +205,9 @@ const char *pqc_verdict_id(enum pqc_verdict verdict);
 const char *pqc_verdict_text(enum pqc_verdict verdict);
 const char *pqc_severity_id(enum pqc_severity severity);
 const char *pqc_result_id(enum pqc_result result);
+int pqc_finding_id_known(const char *id);
+int pqc_gate_parse(const char *spec, struct pqc_gate *gate, char *err, size_t len);
+int pqc_gate_needs_pqc(const struct pqc_gate *gate);
+int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *report, char *why, size_t len);
 
 #endif

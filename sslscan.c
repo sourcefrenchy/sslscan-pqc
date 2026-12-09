@@ -3913,7 +3913,11 @@ int testHost(struct sslCheckOptions *options)
         if (options->sslVersion == ssl_all || options->sslVersion == tls_all)
             testPQC(options);
         else
+        {
             printf_error("--pqc can't be combined with options that limit the scan to one protocol version.");
+            if (options->gate != NULL)
+                gateFailed(options, "the post-quantum assessment did not run");
+        }
     }
 
     // XML Output...
@@ -3923,6 +3927,12 @@ int testHost(struct sslCheckOptions *options)
     return status;
 }
 
+
+/* Records that the current host met a --fail-on condition. */
+void gateFailed(struct sslCheckOptions *options, const char *why) {
+  options->gate_failed = true;
+  fprintf(stderr, "--fail-on: %s:%d: %s\n", options->host, options->port, why);
+}
 
 /* Set while there is a JSON file to complete. */
 static struct sslCheckOptions *json_unfinished = NULL;
@@ -3986,7 +3996,8 @@ static void testTarget(struct sslCheckOptions *options) {
   if (testConnection(options)) {
     json_add_bool(options->json, "connected", true);
     testHost(options);
-  }
+  } else if (options->gate != NULL && (options->gate->unreachable || (options->gate->verdicts & (1u << PQC_INCONCLUSIVE))))
+    gateFailed(options, "could not connect");
   jsonWriteHost(options);
 }
 
@@ -4245,6 +4256,19 @@ int main(int argc, char *argv[])
         else if (strcmp("--all-groups", argv[argLoop]) == 0)
             options->groups_all_versions = true;
 
+        // Exit with code 3 when a host meets one of these conditions
+        else if (strncmp("--fail-on=", argv[argLoop], 10) == 0)
+        {
+            static struct pqc_gate gate;
+            char err[160];
+            if (!pqc_gate_parse(argv[argLoop] + 10, &gate, err, sizeof(err)))
+            {
+                printf_error("%s. See %s --help.", err, argv[0]);
+                exit(1);
+            }
+            options->gate = &gate;
+        }
+
         // Only assess post-quantum readiness
         else if (strcmp("--pqc", argv[argLoop]) == 0)
         {
@@ -4488,6 +4512,11 @@ int main(int argc, char *argv[])
             printf_error("No host given. See %s --help.", argv[0]);
         exit(1);
     }
+    if (options->gate != NULL && pqc_gate_needs_pqc(options->gate) && !options->pqc && mode != mode_help && mode != mode_version)
+    {
+        printf_error("These --fail-on conditions need --pqc; only 'unreachable' works without it.");
+        exit(1);
+    }
     if (jsonPath != NULL && xmlArg > 0 && strcmp(jsonPath, argv[xmlArg] + 6) == 0 && mode != mode_help)
     {
         printf_error("--json and --xml can't both write to %s.", strcmp(jsonPath, "-") == 0 ? "STDOUT" : jsonPath);
@@ -4603,6 +4632,10 @@ int main(int argc, char *argv[])
             printf("  %s--xml=<file>%s         Output results to an XML file. Use - for STDOUT.\n", COL_GREEN, RESET);
             printf("  %s--json%s               Output results as JSON to STDOUT\n", COL_GREEN, RESET);
             printf("  %s--json=<file>%s        Output results to a JSON file\n", COL_GREEN, RESET);
+            printf("  %s--fail-on=<list>%s     Exit with code 3 if a host meets any of these conditions:\n", COL_GREEN, RESET);
+            printf("                       unreachable, and with --pqc: not-ready, action-required,\n");
+            printf("                       not-post-quantum, inconclusive, fail, warn, a guidance id\n");
+            printf("                       such as cnsa-2.0 (fails unless met), or a finding id\n");
             printf("  %s--help%s               Display the help text you are now reading\n\n", COL_GREEN, RESET);
             printf("%sExample:%s\n", COL_BLUE, RESET);
             printf("  %s%s 127.0.0.1%s\n", COL_GREEN, argv[0], RESET);
@@ -4708,7 +4741,7 @@ int main(int argc, char *argv[])
     }
     jsonFinish();
 
-    return 0;
+    return options->gate_failed ? 3 : 0;
 }
 
 int runSSLv2Test(struct sslCheckOptions *options) {
@@ -7729,6 +7762,11 @@ int testPQC(struct sslCheckOptions *options) {
   options->connect_timeout = saved_timeout;
   pqc_assess(facts, report);
   pqcPrintReport(options, facts, report);
+  if (options->gate != NULL) {
+    char why[1024];
+    if (pqc_gate_check(options->gate, report, why, sizeof(why)))
+      gateFailed(options, why);
+  }
 
   for (int i = 0; i < PQC_MAX_CHAINS; i++)
     X509_free(leaves[i]);

@@ -32,14 +32,14 @@ pki() {
   } >/dev/null 2>"$DIR/err" || { cat "$DIR/err"; echo "could not create the $1 test certificates"; exit 1; }
 }
 
-# scan <name> <trusted root or none> <s_server args...>
+# scan <name> <trusted root or none> <s_server args...>; set ARGS for more sslscan options
 scan() {
   NAME=$1; local root=$2; shift 2
   PORT=$((PORT + 1))
   $OPENSSL s_server -accept "$PORT" -quiet "$@" >/dev/null 2>"$DIR/server.log" &
   SERVER=$!
   for _ in $(seq 50); do $OPENSSL s_client -connect "localhost:$PORT" </dev/null 2>&1 | grep -q '^CONNECTED' && break; sleep 0.1; done
-  run "$root" "localhost:$PORT"
+  run "$root" ${ARGS:-} "localhost:$PORT"
   kill "$SERVER" 2>/dev/null; wait "$SERVER" 2>/dev/null; SERVER=
 }
 
@@ -47,6 +47,7 @@ scan() {
 run() {
   local root=$1; shift
   SSL_CERT_DIR=$DIR/none SSL_CERT_FILE=$root "$SSLSCAN" --pqc --no-colour --xml="$DIR/out.xml" "$@" > "$DIR/out.txt" 2>&1
+  STATUS=$?
   if command -v xmllint >/dev/null && ! xmllint --noout "$DIR/out.xml"; then
     echo "FAILED $NAME: XML is not well-formed"; failures=$((failures + 1))
   fi
@@ -72,6 +73,12 @@ expect() {
       echo "FAILED $NAME: expected $want"; sed 's/^/    /' "$DIR/out.txt"; failures=$((failures + 1))
     fi
   done
+}
+
+expect_exit() {
+  if [ "$STATUS" != "$1" ]; then
+    echo "FAILED $NAME: exit code $STATUS, expected $1"; sed 's/^/    /' "$DIR/out.txt"; failures=$((failures + 1))
+  fi
 }
 
 refuse() {
@@ -179,6 +186,15 @@ refuse 'id="hrr-upgrade"'
 
 scan "hybrid and X25519 in one tuple" "$DIR/p384-root.crt" $(chain p384) -groups 'X25519MLKEM768:X25519:P-256'
 expect 'id="hrr-upgrade" severity="info"'
+
+ARGS=--fail-on=not-ready,fail,pq-key-exchange scan "--fail-on, condition not met" "$DIR/p384-root.crt" $(chain p384)
+expect_exit 0
+ARGS=--fail-on=not-ready,cnsa-2.0 scan "--fail-on, guidance not met" "$DIR/p384-root.crt" $(chain p384)
+expect_exit 3
+expect 'id="cnsa-2.0" met="no"'
+if ! grep -qF -- '--fail-on: localhost:' "$DIR/out.txt" || ! grep -qF 'cnsa-2.0 not met' "$DIR/out.txt"; then
+  echo "FAILED $NAME: no reason given"; failures=$((failures + 1))
+fi
 
 scan "two certificates" "$DIR/p384-root.crt" $(chain p384) -dcert "$DIR/mldsa.crt" -dkey "$DIR/mldsa.key" -dcert_chain "$DIR/mldsa-int.crt"
 expect 'client="browsers" trusted="1"' 'client="ML-DSA clients"'

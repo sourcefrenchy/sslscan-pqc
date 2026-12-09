@@ -214,6 +214,16 @@ Output results to an XML file. - can be used to mean stdout.
 Output results to a JSON file. Without a file, or with -, they go to stdout and nothing else does.
 .br
 .TP
+.B \-\-fail\-on=<list>
+.br
+Exit with code 3 if any host meets one of these comma-separated conditions, and print the reasons on stderr.
+\fBunreachable\fR works on its own; the others need \fB\-\-pqc\fR:
+\fBnot-ready\fR, \fBaction-required\fR (that or worse), \fBnot-post-quantum\fR and \fBinconclusive\fR for verdicts;
+\fBfail\fR and \fBwarn\fR for any finding that severe or worse; a guidance id such as \fBcnsa-2.0\fR, which fails unless it is met (an unknown result fails too);
+or a finding id such as \fBp256-ca\fR, which fails when that finding is a warning or a failure.
+\fBinconclusive\fR also fails on hosts that can't be reached.
+.br
+.TP
 .B \-\-version
 Show version of program
 .TP
@@ -237,6 +247,8 @@ sslscan 127.0.0.1
 sslscan 127.0.0.1:443
 sslscan [::1]
 sslscan [::1]:443
+.SH EXIT STATUS
+0 when the scan ran, 1 for a usage error, and 3 when a host met a \fB\-\-fail\-on\fR condition.
 .SH AUTHOR
 sslscan was originally written by Ian Ventura-Whiting <fizz@titania.co.uk>.
 .br

@@ -1,5 +1,6 @@
 /* Post-quantum readiness policy.  See pqc.h. */
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <ctype.h>
 #include <stdlib.h>
@@ -851,4 +852,130 @@ void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
     rep->verdict = PQC_INCONCLUSIVE;
   else
     rep->verdict = full ? PQC_FULL : PQC_KEX_READY;
+}
+
+/* Every id that add() is called with.  tests/test_pqc.c checks that none is missing. */
+static const char *const finding_ids[] = {
+  "broken-ciphers", "browser-offer-fails", "certificate", "chain-invalid", "classical-fallback", "cnsa2-only",
+  "extended-master-secret", "hrr-upgrade", "incomplete", "leaf-key", "legacy-protocols", "mixed-addresses",
+  "nist-unapproved", "nothing-negotiated", "obsolete-key-exchange", "obsolete-kyber", "old-openssl",
+  "p256-ca", "p256-ca-alternate", "platform", "pq-auth-only", "pq-authentication", "pq-key-exchange",
+  "pq-preference", "tls12", "tls12-p384", "tls13", "weak-certificate", "weak-groups"};
+
+static const struct {
+  const char *id;
+  size_t offset;
+} profile_ids[] = {
+  {"ncsc-pq-tls13", offsetof(struct pqc_report, ncsc)},
+  {"eu-acm-3.0", offsetof(struct pqc_report, eu_kex)},
+  {"asd-ism-2030", offsetof(struct pqc_report, asd2030)},
+  {"nist-key-establishment", offsetof(struct pqc_report, nist_kex)},
+  {"nist-signatures", offsetof(struct pqc_report, nist_sig)},
+  {"chrome-2027-03-15", offsetof(struct pqc_report, chrome2027)},
+  {"cnsa-1.0", offsetof(struct pqc_report, cnsa1)},
+  {"cnsa-2.0", offsetof(struct pqc_report, cnsa2)},
+};
+
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+int pqc_finding_id_known(const char *id) {
+  for (size_t i = 0; i < COUNT(finding_ids); i++)
+    if (strcmp(id, finding_ids[i]) == 0)
+      return 1;
+  return 0;
+}
+
+/* Parses a comma-separated list of conditions.  Returns 1, or 0 with a message in 'err'. */
+int pqc_gate_parse(const char *spec, struct pqc_gate *gate, char *err, size_t len) {
+  static const struct {
+    const char *name;
+    unsigned verdicts;
+  } verdicts[] = {
+    {"not-ready", 1u << PQC_NOT_READY},
+    {"action-required", 1u << PQC_NOT_READY | 1u << PQC_ACTION_REQUIRED},
+    {"not-post-quantum", 1u << PQC_INCONCLUSIVE | 1u << PQC_NOT_READY | 1u << PQC_ACTION_REQUIRED | 1u << PQC_KEX_READY},
+    {"inconclusive", 1u << PQC_INCONCLUSIVE},
+  };
+  char word[64];
+
+  memset(gate, 0, sizeof(*gate));
+  gate->min_severity = -1;
+  for (const char *p = spec;; p++) {
+    size_t n = strcspn(p, ",");
+    if (n == 0 || n >= sizeof(word)) {
+      snprintf(err, len, "--fail-on needs a comma-separated list of conditions");
+      return 0;
+    }
+    memcpy(word, p, n);
+    word[n] = '\0';
+
+    int found = 0;
+    for (size_t i = 0; i < COUNT(verdicts) && !found; i++)
+      if (strcmp(word, verdicts[i].name) == 0) {
+        gate->verdicts |= verdicts[i].verdicts;
+        found = 1;
+      }
+    if (!found && strcmp(word, "unreachable") == 0)
+      found = gate->unreachable = 1;
+    if (!found && (strcmp(word, "fail") == 0 || strcmp(word, "warn") == 0)) {
+      int sev = word[0] == 'f' ? PQC_FAIL : PQC_WARN;
+      if (gate->min_severity < 0 || sev < gate->min_severity)
+        gate->min_severity = sev;
+      found = 1;
+    }
+    for (size_t i = 0; i < COUNT(profile_ids) && !found; i++)
+      if (strcmp(word, profile_ids[i].id) == 0 && gate->n_profiles < PQC_GATE_MAX) {
+        gate->profiles[gate->n_profiles++] = profile_ids[i].id;
+        found = 1;
+      }
+    for (size_t i = 0; i < COUNT(finding_ids) && !found; i++)
+      if (strcmp(word, finding_ids[i]) == 0 && gate->n_findings < PQC_GATE_MAX) {
+        gate->findings[gate->n_findings++] = finding_ids[i];
+        found = 1;
+      }
+    if (!found) {
+      snprintf(err, len, "--fail-on: unknown condition '%s'", word);
+      return 0;
+    }
+
+    p += n;
+    if (*p == '\0')
+      return 1;
+  }
+}
+
+/* Whether any condition is about the post-quantum assessment, so that --pqc is needed. */
+int pqc_gate_needs_pqc(const struct pqc_gate *gate) {
+  return gate->verdicts != 0 || gate->min_severity >= 0 || gate->n_profiles > 0 || gate->n_findings > 0;
+}
+
+static void append(char *why, size_t len, const char *fmt, const char *arg) {
+  size_t used = strlen(why);
+  if (used < len)
+    snprintf(why + used, len - used, fmt, used ? ", " : "", arg);
+}
+
+/* Returns 1 if the report meets a condition, and lists the conditions met in 'why'. */
+int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *rep, char *why, size_t len) {
+  why[0] = '\0';
+  if (gate->verdicts & (1u << rep->verdict))
+    append(why, len, "%sverdict %s", pqc_verdict_id(rep->verdict));
+
+  for (int i = 0; i < gate->n_profiles; i++)
+    for (size_t j = 0; j < COUNT(profile_ids); j++)
+      if (strcmp(gate->profiles[i], profile_ids[j].id) == 0) {
+        const struct pqc_profile *p = (const struct pqc_profile *)((const char *)rep + profile_ids[j].offset);
+        if (p->result != PQC_YES) /* An unknown result is not a pass. */
+          append(why, len, "%s%s not met", profile_ids[j].id);
+      }
+
+  for (int i = 0; i < rep->n_findings; i++) {
+    const struct pqc_finding *f = &rep->findings[i];
+    int listed = 0;
+    for (int j = 0; j < gate->n_findings; j++)
+      listed |= strcmp(f->id, gate->findings[j]) == 0;
+    if ((listed && f->severity >= PQC_WARN) || (gate->min_severity >= 0 && (int)f->severity >= gate->min_severity))
+      append(why, len, "%s%s", f->id);
+  }
+  return why[0] != '\0';
 }

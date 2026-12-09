@@ -256,6 +256,84 @@ static void test_draft_groups(void) {
   CHECK(r.nist_kex.result != PQC_YES);
 }
 
+static void test_gate_parse(void) {
+  struct pqc_gate g;
+  char err[128];
+  CHECK(pqc_gate_parse("not-ready,fail,cnsa-2.0,p256-ca,unreachable", &g, err, sizeof(err)));
+  CHECK(pqc_gate_needs_pqc(&g));
+  CHECK(g.unreachable);
+  CHECK(pqc_gate_parse("unreachable", &g, err, sizeof(err)));
+  CHECK(!pqc_gate_needs_pqc(&g));
+  CHECK(!pqc_gate_parse("not-ready,cnsa-3.0", &g, err, sizeof(err)));
+  CHECK(strstr(err, "cnsa-3.0") != NULL);
+  CHECK(!pqc_gate_parse("", &g, err, sizeof(err)));
+  CHECK(!pqc_gate_parse("fail,,warn", &g, err, sizeof(err)));
+}
+
+static void test_gate_check(void) {
+  struct pqc_gate g;
+  struct pqc_report r;
+  char err[128], why[512];
+  struct pqc_facts f = good_site(); /* key-exchange-ready, CNSA 2.0 not met. */
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_KEX_READY);
+
+  CHECK(pqc_gate_parse("not-ready,action-required,inconclusive", &g, err, sizeof(err)));
+  CHECK(!pqc_gate_check(&g, &r, why, sizeof(why)));
+  CHECK(pqc_gate_parse("not-post-quantum", &g, err, sizeof(err)));
+  CHECK(pqc_gate_check(&g, &r, why, sizeof(why)));
+  CHECK(strstr(why, "key-exchange-ready") != NULL);
+  CHECK(pqc_gate_parse("cnsa-2.0", &g, err, sizeof(err)));
+  CHECK(pqc_gate_check(&g, &r, why, sizeof(why)));
+  CHECK(pqc_gate_parse("ncsc-pq-tls13", &g, err, sizeof(err)));
+  CHECK(!pqc_gate_check(&g, &r, why, sizeof(why)));
+
+  /* A finding only counts as a warning or a failure. */
+  CHECK(pqc_gate_parse("pq-key-exchange", &g, err, sizeof(err)));
+  CHECK(!pqc_gate_check(&g, &r, why, sizeof(why)));
+
+  f.browser_group = f.reversed_group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(pqc_gate_parse("pq-key-exchange", &g, err, sizeof(err)));
+  CHECK(pqc_gate_check(&g, &r, why, sizeof(why)));
+  CHECK(pqc_gate_parse("fail", &g, err, sizeof(err)));
+  CHECK(pqc_gate_check(&g, &r, why, sizeof(why)));
+
+  /* Unknown is not a pass. */
+  f = good_site();
+  f.chains[0].trusted = 0;
+  f.chains[0].n_certs = 1;
+  pqc_assess(&f, &r);
+  CHECK(r.chrome2027.result == PQC_UNKNOWN);
+  CHECK(pqc_gate_parse("chrome-2027-03-15", &g, err, sizeof(err)));
+  CHECK(pqc_gate_check(&g, &r, why, sizeof(why)));
+}
+
+/* Every finding the policy can produce must be usable with --fail-on. */
+static void test_finding_ids_known(void) {
+  FILE *src = fopen("pqc.c", "r");
+  char line[1024];
+  int n = 0;
+  CHECK(src != NULL);
+  while (src && fgets(line, sizeof(line), src)) {
+    char *p = strstr(line, "add(rep, \"");
+    if (p == NULL)
+      continue;
+    p += 10;
+    char *end = strchr(p, '"');
+    CHECK(end != NULL);
+    *end = '\0';
+    if (!pqc_finding_id_known(p))
+      printf("unknown finding id: %s\n", p);
+    CHECK(pqc_finding_id_known(p));
+    n++;
+  }
+  if (src)
+    fclose(src);
+  CHECK(n > 20);
+  CHECK(!pqc_finding_id_known("no-such-finding"));
+}
+
 static void test_server_ignores_pq(void) {
   struct pqc_facts f = good_site();
   struct pqc_report r;
@@ -783,6 +861,9 @@ int main(void) {
   test_mldsa_only_server();
   test_hrr_upgrade();
   test_draft_groups();
+  test_gate_parse();
+  test_gate_check();
+  test_finding_ids_known();
   test_server_ignores_pq();
   test_legacy_protocols();
   test_cnsa2_server();

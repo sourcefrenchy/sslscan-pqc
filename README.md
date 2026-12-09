@@ -50,6 +50,14 @@ A scan makes about 40 connections, more if the server doesn't answer or the name
 
 Limits: only TLS over TCP is checked (not QUIC, SSH, IPsec or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle.
 
+### Use in CI
+
+`--fail-on` sets exit code 3 when a host meets any of the listed conditions, and prints why on stderr:
+
+    ./sslscan --pqc --fail-on=not-ready,inconclusive,p256-ca --targets=hosts.txt
+
+The conditions are `unreachable`; and with `--pqc` a verdict (`not-ready`, `action-required` for that or worse, `not-post-quantum`, `inconclusive`), `fail` or `warn` for any finding that severe, a guidance id such as `cnsa-2.0` or `eu-acm-3.0` (an unknown result counts as not met), or a finding id such as `p256-ca`. `inconclusive` also covers hosts that can't be reached. Exit code 1 means the command itself was wrong.
+
 ### JSON output
 
 `--json` prints the results as JSON and nothing else; `--json=<file>` writes them to a file next to the normal output. It works for normal scans too. With [jq](https://jqlang.org):

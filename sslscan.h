@@ -144,6 +144,8 @@ struct sslCipher
     struct sslCipher *next;
 };
 
+struct pqc_gate;
+
 struct sslCheckOptions
 {
     // Program Options...
@@ -194,6 +196,8 @@ struct sslCheckOptions
     FILE *xmlOutput;
     FILE *jsonOutput;
     struct json *json;       /* Results for the current host, or NULL. */
+    struct pqc_gate *gate;   /* Conditions from --fail-on, or NULL. */
+    int gate_failed;         /* A host met one of them, so the exit code is 3. */
     struct json *jsonErrors; /* Errors that aren't about one host, or NULL. */
     int jsonResults;         /* How many hosts have been written. */
 
@@ -374,6 +378,7 @@ int testMissingCiphers(struct sslCheckOptions *options, unsigned int version);
 int testProtocolCiphers(struct sslCheckOptions *, const SSL_METHOD *);
 int testConnection(struct sslCheckOptions *);
 int testHost(struct sslCheckOptions *);
+void gateFailed(struct sslCheckOptions *, const char *);
 int loadCerts(struct sslCheckOptions *);
 int checkCertificateProtocols(struct sslCheckOptions *, const SSL_METHOD *);
 int checkCertificate(struct sslCheckOptions *, const SSL_METHOD *);
