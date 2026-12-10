@@ -7363,10 +7363,16 @@ static STACK_OF(X509) *pqcBuildChainIgnoringTime(SSL_CTX *ctx, X509 *leaf, STACK
   return chain;
 }
 
-/* Called when the server asks for a client certificate.  In TLSv1.2 that comes after the server has signed the key exchange. */
+/* Called when the server asks for a client certificate.  That proves the server holds its key only if it signed the key
+   exchange first: always on TLSv1.3 (where this comes after its Finished), and on TLSv1.2 only with ECDHE or DHE.
+   With RSA key exchange the server signs nothing, so the request proves nothing. */
 static int pqcCertificateRequested(SSL *ssl, void *arg) {
-  (void)ssl;
-  *(int *)arg = 1;
+  const SSL_CIPHER *cipher = SSL_get_pending_cipher(ssl);
+  if (cipher == NULL)
+    cipher = SSL_get_current_cipher(ssl);
+  int kx = cipher ? SSL_CIPHER_get_kx_nid(cipher) : NID_undef;
+  if (kx == NID_kx_ecdhe || kx == NID_kx_dhe || kx == NID_kx_any)
+    *(int *)arg = 1;
   return 1;
 }
 

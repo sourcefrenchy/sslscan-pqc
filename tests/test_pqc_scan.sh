@@ -240,6 +240,13 @@ expect 'verdict="not-ready"' 'id="browser-offer-fails" severity="fail"' 'id="tls
 scan_faulty "certificate without the key" bad-signature $(chain p384) -tls1_2
 refuse '<pqc-chain' 'trusted="1"'
 
+# A server that requires a client certificate: its chain still counts once it has signed the key exchange...
+scan "client certificate required" "$DIR/rsa-root.crt" $(chain rsa) -Verify 1 -tls1_2
+expect '<pqc-chain client="browsers" trusted="1">'
+# ...but not with RSA key exchange, where it never signs anything.
+scan "client certificate required, RSA key exchange" "$DIR/rsa-root.crt" $(chain rsa) -Verify 1 -tls1_2 -cipher AES256-GCM-SHA384
+refuse '<pqc-chain'
+
 # Post-quantum works here, but the server cuts the scanner off before it can tell.
 scan_faulty "connection limit" "limit 8" $(chain p384)
 expect 'verdict="inconclusive"' 'id="incomplete" severity="warn"' 'id="ncsc-pq-tls13" met="unknown"'
