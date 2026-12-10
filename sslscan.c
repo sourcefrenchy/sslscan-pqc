@@ -7555,6 +7555,16 @@ static enum pqc_reply pqcFetchChainOnce(struct sslCheckOptions *options, const s
         chain->trusted = 1; /* Reaches a trusted root; verify_error still says what is wrong. */
       }
     }
+    /* A trusted chain only proves something for the name it was issued to (RFC 9525).  A mismatch keeps the chain from
+       counting as post-quantum, the same as any other verification error. */
+    const char *name = options->sniname[0] ? options->sniname : options->host;
+    if (chain->trusted && chain->verify_error[0] == '\0' && leaf != NULL) {
+      int matches = X509_check_ip_asc(leaf, name, 0);
+      if (matches < 0) /* Not an IP address. */
+        matches = X509_check_host(leaf, name, 0, 0, NULL);
+      if (matches != 1)
+        snprintf(chain->verify_error, sizeof(chain->verify_error), "the certificate is not for %.64s", name);
+    }
 
     chain->label = offer->label;
     for (int i = 0; i < sk_X509_num(certs) && i < PQC_MAX_CERTS; i++)

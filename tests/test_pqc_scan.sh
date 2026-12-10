@@ -165,6 +165,11 @@ expect 'id="cnsa-2.0" met="yes"' 'id="cnsa2-only" severity="info"'
 scan "CNSA 2.0 server" "$DIR/mldsa-root.crt" $(chain mldsa) -tls1_3 -groups MLKEM1024 -ciphersuites TLS_AES_256_GCM_SHA384
 expect 'version="1.3" enabled="1"' 'verdict="post-quantum"' 'id="cnsa-2.0" met="yes"' 'id="asd-ism-2030" met="yes"' 'id="nist-signatures" met="yes"' 'name="MLKEM1024" kind="pure"'
 
+# The same trusted ML-DSA chain, but for another name: it proves nothing about this one.
+ARGS="--sni-name=other.example" scan "post-quantum chain for another name" "$DIR/mldsa-root.crt" $(chain mldsa) -tls1_3 -groups MLKEM1024 -ciphersuites TLS_AES_256_GCM_SHA384
+expect 'verify-error="the certificate is not for other.example"' 'id="chain-invalid" severity="warn"'
+refuse 'verdict="post-quantum"'
+
 # The same key and name as the real root, but expired: the chain must still reach it.
 $OPENSSL req -x509 -new -key "$DIR/mldsa-root.key" -subj "/CN=mldsa root" -addext keyUsage=critical,keyCertSign,cRLSign \
   -not_before 20200101000000Z -not_after 20210101000000Z -out "$DIR/mldsa-expired-root.crt" 2>/dev/null

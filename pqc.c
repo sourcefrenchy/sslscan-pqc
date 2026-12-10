@@ -215,7 +215,7 @@ const char *pqc_verdict_text(enum pqc_verdict v) {
     case PQC_INCONCLUSIVE: return "INCONCLUSIVE - not enough could be checked; see the WARN items";
     case PQC_NOT_READY: return "NOT READY - traffic recorded today could be decrypted later";
     case PQC_ACTION_REQUIRED: return "ACTION REQUIRED - post-quantum key exchange works, but fix the FAIL items";
-    case PQC_KEX_READY: return "KEY EXCHANGE READY - certificates are still classical";
+    case PQC_KEX_READY: return "KEY EXCHANGE READY - authentication is not post-quantum yet";
     case PQC_FULL: return "POST-QUANTUM - key exchange and certificate chain";
   }
   return "UNKNOWN";
