@@ -48,14 +48,14 @@ It also checks:
 
 A scan makes about 40 connections, more if the server doesn't answer or the name has several addresses.
 
-Limits: only TLS over TCP and SSH are checked (not QUIC, IPsec or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle, such as your private CA's.
+Limits: only TLS over TCP and SSH are checked (not QUIC, IPsec or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle, such as your private CA's. A certificate chain only counts if the server proves it holds the key, and only expiry dates are overlooked when following it to its root; a server that requires a client certificate on TLSv1.2 with RSA key exchange never proves this, so no chain is shown. Group and algorithm support is taken from what the server announces, so a server that claims support it lacks can't be caught.
 
 ### SSH
 
     ./sslscan --ssh server.example.com
     ./sslscan --ssh --targets=servers.txt --json=ssh.json
 
-`--ssh` reads what an SSH server offers before anyone logs in: its version, and the key exchange methods, host key types, ciphers and MACs in its first message. No credentials are needed. In a `--targets` file, a line `ssh://host[:port]` scans that one host this way, so TLS and SSH servers can share a file.
+`--ssh` reads what an SSH server offers before anyone logs in: its version, and the key exchange methods, host key types, ciphers and MACs in its first message. No credentials are needed. In a `--targets` file, a line `ssh://host[:port]` scans that one host this way (on port 22 unless given), so TLS and SSH servers can share a file. SSH checks work on any Linux distribution; see [Building](#building) if yours has an OpenSSL older than 3.5.
 
 | Key exchange | Treated as |
 |---|---|
@@ -64,7 +64,7 @@ Limits: only TLS over TCP and SSH are checked (not QUIC, IPsec or code signing),
 | `mlkem512-sha256`, `mlkem768-sha256`, `mlkem1024-sha384` | pure ML-KEM from an Internet-Draft (WARN) |
 | anything else | classical (FAIL if nothing post-quantum is offered) |
 
-It also flags SHA-1 and 1024-bit key exchange, `ssh-rsa` and `ssh-dss` host keys, and OpenSSH older than 9.9 (from the version it announces; distributions sometimes backport ML-KEM). ML-DSA host keys (`ssh-mldsa-*`) are recognised, but they are still Internet-Drafts. The verdicts are the same as for TLS, with host keys in place of certificates. Which method a client ends up with depends on the client's own list: OpenSSH 10.0 and later put `mlkem768x25519-sha256` first, but vendors can change that.
+It also flags SHA-1 and 1024-bit key exchange, `ssh-rsa` and `ssh-dss` host keys, and OpenSSH older than 9.9 (from the version it announces; distributions sometimes backport ML-KEM). ML-DSA host keys (`ssh-mldsa-44`, `ssh-mldsa-65`, `ssh-mldsa-87`, `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`) are recognised, but they are still Internet-Drafts. Only these exact names count as post-quantum, for host keys and key exchange alike. The verdicts are the same as for TLS, with host keys in place of certificates. Which method a client ends up with depends on the client's own list: OpenSSH 10.0 and later put `mlkem768x25519-sha256` first, but vendors can change that.
 
 ### Use in CI
 
@@ -72,7 +72,7 @@ It also flags SHA-1 and 1024-bit key exchange, `ssh-rsa` and `ssh-dss` host keys
 
     ./sslscan --pqc --fail-on=not-ready,inconclusive,p256-ca --targets=hosts.txt
 
-The conditions are `unreachable`; and with `--pqc` or `--ssh` a verdict (`not-ready`, `action-required` for that or worse, `not-post-quantum`, `inconclusive`), `fail` or `warn` for any finding that severe, a guidance id such as `cnsa-2.0` or `eu-acm-3.0` (TLS only; an unknown result counts as not met), or a finding id such as `p256-ca`, which fails whenever that finding is reported as anything but a pass (some, such as `pq-authentication`, are only INFO). Finding ids apply to their own protocol: `ssh-*` ids to SSH servers, the others to TLS. `inconclusive` also covers hosts that can't be reached. Exit code 1 means the command itself was wrong.
+The conditions are `unreachable`; and with `--pqc` or `--ssh` a verdict (`not-ready`, `action-required` for that or worse, `not-post-quantum`, `inconclusive`), `fail` or `warn` for any finding that severe, a guidance id such as `cnsa-2.0` or `eu-acm-3.0` (TLS only; an unknown result counts as not met), or a finding id such as `p256-ca`, which fails whenever that finding is reported as anything but a pass (some, such as `pq-authentication`, are only INFO). Finding ids apply to their own protocol: `ssh-*` ids to SSH servers, the others to TLS. `inconclusive` also covers hosts that can't be reached, and a run that tests no host at all always exits with 3. Exit code 1 means the command itself was wrong.
 
 ### JSON output
 
@@ -90,7 +90,7 @@ The conditions are `unreachable`; and with `--pqc` or `--ssh` a verdict (`not-re
     # Hosts that still accept old protocols (normal scan)
     ./sslscan --json --targets=hosts.txt | jq -r '.results[] | select(.protocols["TLSv1.0"] or .protocols["TLSv1.1"]) | .host'
 
-`results` has one entry for each host, in order. If `connected` is false, `errors` says why. A test that didn't run has no key, while one that found nothing has an empty list. Times are in UTC. `key.bits` is the real size of a certificate's key; for elliptic curves the XML gives half of that. `format` will change if a later version breaks compatibility.
+`results` has one entry for each host, in order. If `connected` is false, `errors` says why. A test that didn't run has no key, while one that found nothing has an empty list. Times are in UTC. `key.bits` is the real size of a certificate's key; for elliptic curves the XML gives half of that. A chain that doesn't verify has a `verify_error`. OCSP responses are shown as the server stapled them, with `verified` false: their signature is not checked. `format` will change if a later version breaks compatibility.
 
 ### CBOM and SARIF
 
@@ -106,7 +106,17 @@ The policy is in `pqc.c`. `make check` runs its tests, using `python3` and the `
 
 ## Building
 
-Building works as in upstream sslscan and needs OpenSSL 3.5 or later; `make static` builds its own copy. With OpenSSL from MacPorts:
+Building works as in upstream sslscan and needs OpenSSL 3.5 or later.
+
+On Linux, distributions with OpenSSL 3.5 (Debian 13, for example) build with their own packages:
+
+    sudo apt install build-essential libssl-dev zlib1g-dev
+    make
+    make check    # also needs python3 and openssl; tests against a real sshd if one is installed
+
+Older ones, such as Ubuntu 24.04 or Debian 12, have OpenSSL 3.0: `make static` downloads and builds OpenSSL 3.5 into the binary instead (it needs `git` and `perl`).
+
+On macOS, with OpenSSL from MacPorts:
 
     CPPFLAGS=-I/opt/local/include LDFLAGS=-L/opt/local/lib make
     CPPFLAGS=-I/opt/local/include LDFLAGS=-L/opt/local/lib OPENSSL=/opt/local/bin/openssl make check
