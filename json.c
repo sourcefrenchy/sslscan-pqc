@@ -145,7 +145,9 @@ struct json *json_get_array(struct json *parent, const char *key) {
   if (parent == NULL)
     return NULL;
   struct json *node = find(parent, key);
-  return node != NULL ? node : json_add_array(parent, key);
+  if (node == NULL)
+    return json_add_array(parent, key);
+  return node->type == JSON_ARRAY ? node : NULL; /* Never add items to an object or a string. */
 }
 
 struct json *json_add_item(struct json *parent, const char *key) {
@@ -191,8 +193,9 @@ static void write_string(FILE *f, const char *text, size_t len) {
       fprintf(f, "\\%c", (int)code);
     else if (code == '\n')
       fputs("\\n", f);
-    else if (code < 0x20 || (code >= 0x7f && code < 0xa0))
-      fprintf(f, "\\u%04lx", code);
+    else if (code < 0x20 || (code >= 0x7f && code < 0xa0) || (code >= 0x200b && code <= 0x200f) || (code >= 0x2028 && code <= 0x202e) ||
+             (code >= 0x2066 && code <= 0x2069) || code == 0xfeff)
+      fprintf(f, "\\u%04lx", code); /* Also invisible and direction-changing characters, which can disguise text. */
     else
       fwrite(s + i, 1, n, f);
     i += n;

@@ -175,11 +175,13 @@ check: sslscan
 	./tests/test_pqc
 	$(CC) -std=gnu11 ${WARNINGS} -g -fsanitize=address,undefined -o tests/test_json json.c tests/test_json.c
 	./tests/test_json
+	$(CC) -std=gnu11 ${WARNINGS} -g -fsanitize=address,undefined -o tests/test_export export.c json.c pqc.c tests/test_export.c
+	./tests/test_export
 	python3 tests/test_json_scan.py
 	./tests/test_pqc_scan.sh
 
 clean:
-	rm -f sslscan tests/test_pqc tests/test_json
+	rm -f sslscan tests/test_pqc tests/test_json tests/test_export
 
 realclean: clean
 	if [ -d openssl ]; then ( rm -rf openssl ); fi;

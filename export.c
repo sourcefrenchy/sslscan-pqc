@@ -20,6 +20,7 @@ struct exporter {
   struct json *results;    /* SARIF results. */
   struct name *refs;       /* bom-refs in use. */
   struct name *rule_ids;
+  struct name *prints;     /* SARIF fingerprints in use. */
 };
 
 /* Returns 1 if 'text' is in the set; otherwise adds it and returns 0. */
@@ -64,6 +65,7 @@ void export_free(struct exporter *e) {
   json_free(e->results);
   free_names(e->refs);
   free_names(e->rule_ids);
+  free_names(e->prints);
   free(e);
 }
 
@@ -231,9 +233,10 @@ static struct algorithm ssh_algorithm(const char *list, const char *name, const 
     else
       a = (struct algorithm){"key-agree", NULL, NULL, NULL, NULL, 0, -1, {"keygen", "keyderive", NULL}};
   } else if (strcmp(list, "host_keys") == 0) {
-    a = signature(name);
-    if (strcmp(kind, "pq") != 0 && a.nist_level < 0)
-      a.nist_level = 0; /* Every other SSH host key type is classical. */
+    /* Trust the kind pqc.c gave, which only accepts exact names, not the name itself. */
+    a = (struct algorithm){"signature", NULL, NULL, NULL, NULL, 0, -1, {"sign", "verify", NULL}};
+    if (strcmp(kind, "pq") == 0)
+      a.nist_level = mldsa_level(name, &a.parameters);
   } else if (strcmp(list, "ciphers") == 0) {
     a.functions[0] = "encrypt";
     a.functions[1] = "decrypt";
@@ -339,8 +342,8 @@ static void add_certificate(struct exporter *e, const char *endpoint, const stru
 
   snprintf(ref, sizeof(ref) - 8, "certificate:%s:%s", endpoint, c->subject ? c->subject : "unknown");
   unique_ref(e, ref, sizeof(ref));
-  snprintf(key_ref, sizeof(key_ref), "%s:public-key", ref);
-  seen(&e->refs, key_ref);
+  snprintf(key_ref, sizeof(key_ref) - 8, "%s:public-key", ref);
+  unique_ref(e, key_ref, sizeof(key_ref)); /* A subject can itself end in ":public-key". */
 
   struct json *k = json_add_object(e->components, NULL);
   json_add_string(k, "type", "cryptographic-asset");
@@ -559,7 +562,13 @@ static void add_findings(struct exporter *e, const char *endpoint, const char *u
     struct json *location = json_add_item(r, "locations");
     struct json *physical = json_add_object(location, "physicalLocation");
     json_add_string(json_add_object(physical, "artifactLocation"), "uri", uri);
-    json_add_format(json_add_object(r, "partialFingerprints"), "endpointFinding/v1", "%s %s", endpoint, id);
+    /* One finding id can be reported more than once for a host, such as p256-ca-alternate: number the repeats. */
+    char print[512];
+    int n = snprintf(print, sizeof(print) - 8, "%s %s", endpoint, id);
+    if (n > 0 && (size_t)n < sizeof(print) - 8)
+      for (int k = 2; seen(&e->prints, print); k++)
+        snprintf(print + n, sizeof(print) - (size_t)n, " #%d", k);
+    json_add_string(json_add_object(r, "partialFingerprints"), "endpointFinding/v1", print);
   }
 }
 

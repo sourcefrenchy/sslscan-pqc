@@ -288,9 +288,13 @@ static void test_gate_check(void) {
   CHECK(pqc_gate_parse("ncsc-pq-tls13", &g, err, sizeof(err)));
   CHECK(!pqc_gate_check(&g, &r, why, sizeof(why)));
 
-  /* A finding only counts as a warning or a failure. */
+  /* A listed finding fails unless it passed: pq-authentication is only INFO for classical certificates. */
   CHECK(pqc_gate_parse("pq-key-exchange", &g, err, sizeof(err)));
   CHECK(!pqc_gate_check(&g, &r, why, sizeof(why)));
+  CHECK(severity(&r, "pq-authentication") == PQC_INFO);
+  CHECK(pqc_gate_parse("pq-authentication", &g, err, sizeof(err)));
+  CHECK(pqc_gate_check(&g, &r, why, sizeof(why)));
+  CHECK(strcmp(why, "pq-authentication") == 0);
 
   f.browser_group = f.reversed_group = GROUP_X25519;
   pqc_assess(&f, &r);
@@ -383,9 +387,32 @@ static void test_ssh_parse(void) {
   n = kexinit(buf, "curve25519-sha256", "ssh-ed25519");
   buf[17] = 0x7f;
   CHECK(!pqc_ssh_parse_kexinit(buf, n, &ssh));
-  /* Control characters are not names. */
-  n = kexinit(buf, "curve25519-sha256\n", "ssh-ed25519");
-  CHECK(!pqc_ssh_parse_kexinit(buf, n, &ssh));
+  /* Control characters can't hide a list: they become '?'. */
+  n = kexinit(buf, "curve25519-sha256\n,mlkem768x25519-sha256", "ssh-ed25519");
+  CHECK(pqc_ssh_parse_kexinit(buf, n, &ssh));
+  CHECK(strcmp(ssh.kex, "curve25519-sha256?,mlkem768x25519-sha256") == 0);
+
+  /* Long lists, as large as a packet allows, are read in full rather than refused. */
+  size_t big_len = PQC_SSH_MAX_PACKET - 200;
+  char *big = malloc(big_len + 1);
+  unsigned char *pkt = malloc(PQC_SSH_MAX_PACKET);
+  struct pqc_ssh *s = malloc(sizeof(*s));
+  if (big == NULL || pkt == NULL || s == NULL)
+    exit(1);
+  memset(big, 'a', big_len);
+  memcpy(big, "curve25519-sha256,", 18);
+  memcpy(big + big_len - 22, ",mlkem768x25519-sha256", 22);
+  big[big_len] = '\0';
+  n = kexinit(pkt, big, "ssh-ed25519");
+  CHECK(n <= PQC_SSH_MAX_PACKET);
+  CHECK(pqc_ssh_parse_kexinit(pkt, n, s));
+  CHECK(strlen(s->kex) == big_len);
+  struct pqc_report r;
+  pqc_ssh_assess(s, &r);
+  CHECK(r.verdict == PQC_KEX_READY);
+  free(big);
+  free(pkt);
+  free(s);
 }
 
 static void test_ssh_assess(void) {
@@ -418,6 +445,16 @@ static void test_ssh_assess(void) {
   CHECK(v == PQC_FULL);
   CHECK(ssh_severity("curve25519-sha256", "ssh-mldsa87-p384", "SSH-2.0-x", "ssh-pq-host-key", &v) == PQC_PASS);
   CHECK(v == PQC_NOT_READY);
+
+  /* Only exact names count: made-up ones that start like real ones are not post-quantum. */
+  CHECK(ssh_severity("sntrup761x25519-sha512-not-real,curve25519-sha256", "ssh-ed25519", "SSH-2.0-x", "ssh-pq-key-exchange", &v) == PQC_FAIL);
+  CHECK(v == PQC_NOT_READY);
+  CHECK(ssh_severity("sntrup761x25519-sha512", "ssh-ed25519", "SSH-2.0-x", "ssh-pq-key-exchange", NULL) == PQC_WARN);
+  CHECK(ssh_severity("mlkem768x25519-sha256", "ssh-mldsaX,ssh-mldsa-made-up", "SSH-2.0-x", "ssh-pq-host-key", &v) == PQC_INFO);
+  CHECK(v == PQC_KEX_READY);
+
+  /* A huge version number is not undefined behaviour. */
+  CHECK(ssh_severity("curve25519-sha256", "ssh-ed25519", "SSH-2.0-OpenSSH_99999999999999999999.1", "ssh-software", NULL) < 0);
 
   /* Versions are compared as numbers. */
   CHECK(ssh_severity(classical, "ssh-ed25519", "SSH-2.0-OpenSSH_9.10", "ssh-software", NULL) < 0);
@@ -592,6 +629,12 @@ static void test_cnsa2_server(void) {
   pqc_assess(&f, &r);
   CHECK(r.cnsa2.result == PQC_YES);
   CHECK(r.verdict == PQC_FULL);
+
+  /* The same chain, self-signed by the server and not trusted, proves nothing. */
+  f.chains[0].trusted = 0;
+  pqc_assess(&f, &r);
+  CHECK(r.verdict == PQC_KEX_READY);
+  f.chains[0].trusted = 1;
 
   /* ML-DSA-65 is post-quantum, but is not CNSA 2.0. */
   f.chains[0].certs[0].key_bits = 65;

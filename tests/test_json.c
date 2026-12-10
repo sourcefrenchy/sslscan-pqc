@@ -56,6 +56,11 @@ static void test_reading(void) {
   EXPECT(json_member(NULL, "s") == NULL && json_first(NULL) == NULL && json_next(NULL) == NULL && json_key(NULL) == NULL);
   EXPECT(json_first(json_member(o, "s")) == NULL);
 
+  /* Items are only ever added to arrays, never to an object or a string under the same key. */
+  json_add_object(o, "obj");
+  EXPECT(json_get_array(o, "obj") == NULL && json_get_array(o, "s") == NULL);
+  EXPECT(json_add_item(o, "obj") == NULL && json_add_item(o, "s") == NULL);
+
   long sum = 0;
   int count = 0;
   for (const struct json *n = json_first(json_member(o, "a")); n; n = json_next(n))
@@ -100,6 +105,8 @@ int main(void) {
   CHECK_TEXT("\xed\xa0\x80", "\\ufffd\\ufffd\\ufffd");             /* Surrogate. */
   CHECK_TEXT("\xf4\x90\x80\x80", "\\ufffd\\ufffd\\ufffd\\ufffd");  /* Above U+10FFFF. */
   CHECK_TEXT("\xff", "\\ufffd");
+  CHECK_TEXT("a\xe2\x80\xae" "b", "a\\u202eb");                         /* Right-to-left override. */
+  CHECK_TEXT("\xe2\x80\x8b\xe2\x80\xa8\xe2\x81\xa6\xef\xbb\xbf", "\\u200b\\u2028\\u2066\\ufeff"); /* Invisible. */
 
   if (failures == 0)
     printf("test_json: all tests passed\n");

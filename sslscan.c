@@ -7961,7 +7961,7 @@ static int sshReadKexinit(int s, struct pqc_ssh *ssh, time_t deadline) {
   if (!pqcReadBytes(s, header, sizeof(header), deadline))
     return false;
   size_t len = (size_t)header[0] << 24 | (size_t)header[1] << 16 | (size_t)header[2] << 8 | header[3];
-  if (len < 5 || len > 35000 || (packet = malloc(len)) == NULL) /* RFC 4253, section 6.1. */
+  if (len < 5 || len > PQC_SSH_MAX_PACKET || (packet = malloc(len)) == NULL) /* RFC 4253, section 6.1. */
     return false;
   if (pqcReadBytes(s, packet, len, deadline) && (size_t)packet[0] + 1 < len)
     ok = pqc_ssh_parse_kexinit(packet + 1, len - 1 - packet[0], ssh);

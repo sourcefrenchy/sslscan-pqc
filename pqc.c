@@ -832,9 +832,10 @@ void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
   for (int i = 0; i < rep->n_findings; i++)
     failed |= rep->findings[i].severity == PQC_FAIL;
 
+  /* Post-quantum authentication only counts if the chain verifies: a server can send any self-signed ML-DSA chain. */
   int full = 0;
   for (int i = 0; i < f->n_chains; i++)
-    full |= chain_is_pq(&f->chains[i]) && chain_is_complete(&f->chains[i]);
+    full |= chain_is_pq(&f->chains[i]) && f->chains[i].trusted;
 
   if (is_inconclusive(f)) {
     struct pqc_profile *profiles[] = {&rep->ncsc, &rep->eu_kex, &rep->asd2030, &rep->nist_kex, &rep->nist_sig, &rep->cnsa1, &rep->cnsa2};
@@ -1013,7 +1014,8 @@ int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *rep, ch
     int listed = 0;
     for (int j = 0; j < gate->n_findings; j++)
       listed |= strcmp(f->id, gate->findings[j]) == 0;
-    if ((listed && f->severity >= PQC_WARN) || (gate->min_severity >= 0 && (int)f->severity >= gate->min_severity))
+    /* A listed id fails whenever it is reported as more than a pass: some, such as pq-authentication, are only INFO. */
+    if ((listed && f->severity != PQC_PASS) || (gate->min_severity >= 0 && (int)f->severity >= gate->min_severity))
       append(why, len, f->id, "");
   }
   return why[0] != '\0';
@@ -1021,7 +1023,8 @@ int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *rep, ch
 
 /* SSH.  Names are from the IANA SSH registry (December 2026) and OpenSSH's own. */
 
-/* Reads one name-list.  Returns 1, or 0 if it doesn't fit or holds anything but printable ASCII. */
+/* Reads one name-list.  Returns 0 if the packet is malformed.  Names are printable ASCII (RFC 4251, section 6);
+   anything else becomes '?', so that a server can't make the whole list unreadable, or hide in it. */
 static int ssh_name_list(const unsigned char *p, size_t len, size_t *pos, char *out, size_t out_len) {
   if (len - *pos < 4)
     return 0;
@@ -1029,13 +1032,11 @@ static int ssh_name_list(const unsigned char *p, size_t len, size_t *pos, char *
   *pos += 4;
   if (n > len - *pos)
     return 0;
-  for (size_t i = 0; i < n; i++)
-    if (p[*pos + i] < 0x21 || p[*pos + i] > 0x7e)
-      return 0;
   if (out != NULL) {
-    if (n >= out_len)
+    if (n >= out_len) /* Can't happen: the lists hold a whole packet. */
       return 0;
-    memcpy(out, p + *pos, n);
+    for (size_t i = 0; i < n; i++)
+      out[i] = p[*pos + i] < 0x21 || p[*pos + i] > 0x7e ? '?' : (char)p[*pos + i];
     out[n] = '\0';
   }
   *pos += n;
@@ -1072,7 +1073,7 @@ static enum ssh_kind ssh_kex_kind(const char *name) {
   for (size_t i = 0; i < COUNT(mlkem_draft); i++)
     if (strcmp(name, mlkem_draft[i]) == 0)
       return SSH_MLKEM_DRAFT;
-  if (strncmp(name, "sntrup761x25519-sha512", 22) == 0) /* Also the older @openssh.com name.  RFC 9941. */
+  if (strcmp(name, "sntrup761x25519-sha512") == 0 || strcmp(name, "sntrup761x25519-sha512@openssh.com") == 0) /* RFC 9941 */
     return SSH_SNTRUP;
   for (size_t i = 0; i < COUNT(weak); i++)
     if (strcmp(name, weak[i]) == 0)
@@ -1085,8 +1086,11 @@ static enum ssh_kind ssh_kex_kind(const char *name) {
 }
 
 static enum ssh_kind ssh_host_key_kind(const char *name) {
-  if (strncmp(name, "ssh-mldsa", 9) == 0) /* ML-DSA and composites, from Internet-Drafts. */
-    return SSH_PQ_SIG;
+  /* ML-DSA and composites, from Internet-Drafts.  Exact names only: anything else is not counted as post-quantum. */
+  static const char *const pq[] = {"ssh-mldsa-44", "ssh-mldsa-65", "ssh-mldsa-87", "ssh-mldsa44-ed25519", "ssh-mldsa87-p384"};
+  for (size_t i = 0; i < COUNT(pq); i++)
+    if (strcmp(name, pq[i]) == 0)
+      return SSH_PQ_SIG;
   if (strcmp(name, "ssh-rsa") == 0 || strcmp(name, "ssh-dss") == 0) /* SHA-1, or DSA. */
     return SSH_WEAK;
   return SSH_CLASSICAL;
@@ -1094,7 +1098,7 @@ static enum ssh_kind ssh_host_key_kind(const char *name) {
 
 /* Calls back for each name in a comma-separated list. */
 static void ssh_each(const char *list, enum ssh_kind (*kind)(const char *), enum ssh_kind want, char *out, size_t out_len, int *count) {
-  char name[128];
+  char name[128]; /* Names are at most 64 characters (RFC 4251, section 6); longer ones are not real algorithms. */
   for (const char *p = list; *p;) {
     size_t n = strcspn(p, ",");
     if (n > 0 && n < sizeof(name)) {
@@ -1118,9 +1122,11 @@ static int openssh_version(const char *banner, int *major, int *minor) {
   const char *v = strstr(banner, "OpenSSH_");
   if (v == NULL || !isdigit((unsigned char)v[8]))
     return 0;
-  *major = atoi(v + 8);
+  long m = strtol(v + 8, NULL, 10);
   const char *dot = strchr(v + 8, '.');
-  *minor = dot && isdigit((unsigned char)dot[1]) ? atoi(dot + 1) : 0;
+  long n = dot && isdigit((unsigned char)dot[1]) ? strtol(dot + 1, NULL, 10) : 0;
+  *major = m > 1000 ? 1000 : (int)m; /* strtol saturates instead of overflowing. */
+  *minor = n > 1000 ? 1000 : (int)n;
   return 1;
 }
 

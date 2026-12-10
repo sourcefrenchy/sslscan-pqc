@@ -19,6 +19,10 @@ Changes: The following are a list of changes
 		 > Add --ssh, and ssh:// lines in --targets files, to assess SSH key exchange and host keys before login
 		 > Add --cbom=<file> to write a CycloneDX 1.6 cryptography bill of materials, for normal scans too
 		 > Add --sarif=<file> to write the --pqc and --ssh findings as SARIF 2.1.0
+		 > Require a trusted certificate chain for the post-quantum verdict (--pqc)
+		 > Count only exact SSH algorithm names as post-quantum, and read long or malformed lists instead of giving up (--ssh)
+		 > Make --fail-on finding ids fail on INFO findings too
+		 > Escape invisible and direction-changing characters in the JSON output
 		 > Add the post-quantum results to the XML output
 		 > Add JSON output for all scans (--json, --json=<file>)
 		 > Accept options after the host name

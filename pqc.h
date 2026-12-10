@@ -184,12 +184,15 @@ struct pqc_server_hello {
 };
 
 /* What an SSH server sent before key exchange: its identification and the lists in its KEXINIT. */
+/* The largest SSH packet sslscan reads (RFC 4253, section 6.1).  Each list below can hold a whole one. */
+#define PQC_SSH_MAX_PACKET 35000
+
 struct pqc_ssh {
   char banner[256];       /* Made safe to print. */
-  char kex[2048];
-  char host_keys[2048];
-  char ciphers[1024];     /* Server to client. */
-  char macs[1024];        /* Server to client. */
+  char kex[PQC_SSH_MAX_PACKET];
+  char host_keys[PQC_SSH_MAX_PACKET];
+  char ciphers[PQC_SSH_MAX_PACKET]; /* Server to client. */
+  char macs[PQC_SSH_MAX_PACKET];    /* Server to client. */
 };
 
 /* Conditions for --fail-on.  The ids point into static tables. */

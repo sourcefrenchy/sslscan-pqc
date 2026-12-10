@@ -31,7 +31,7 @@ Traffic recorded today can be decrypted later, so key exchange comes first. This
 | `not-ready` | No standard post-quantum key exchange. Traffic recorded today could be decrypted later. |
 | `action-required` | Post-quantum key exchange works, but there is at least one FAIL finding, such as a P-256 CA key. |
 | `key-exchange-ready` | Nothing urgent is left. Certificates are still classical, as on every public site today. |
-| `post-quantum` | Key exchange and a full certificate chain are post-quantum. |
+| `post-quantum` | Key exchange and a full certificate chain are post-quantum, and the chain verifies against a trusted root. |
 | `inconclusive` | The server stopped answering (scan again with `--sleep=500`), refused every connection, or its certificates could not be read. |
 
 It also reports separately on published guidance: NCSC's post-quantum TLS profiles, hybrid key exchange as wanted by the EU, Germany's BSI and France's ANSSI, what Australia's ISM will still approve after 2030, NIST's approved post-quantum key establishment and signatures, Chrome's 15 March 2027 P-256 CA change, and NSA's CNSA 1.0 and CNSA 2.0. They differ: `X25519MLKEM768` meets NCSC's and NIST's, for example, but not CNSA 2.0, which needs pure ML-KEM-1024 and ML-DSA-87. Hybrids such as `SecP384r1MLKEM1024` don't count for CNSA 2.0 either: its [TLS profile](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/) (section 7.2.1) requires the server to choose `MLKEM1024` and to accept no other group. The NIST results are about algorithms only; a scan can't tell whether the server uses a FIPS 140 validated module.
@@ -48,7 +48,7 @@ It also checks:
 
 A scan makes about 40 connections, more if the server doesn't answer or the name has several addresses.
 
-Limits: only TLS over TCP and SSH are checked (not QUIC, IPsec or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle.
+Limits: only TLS over TCP and SSH are checked (not QUIC, IPsec or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle, such as your private CA's.
 
 ### SSH
 
@@ -72,7 +72,7 @@ It also flags SHA-1 and 1024-bit key exchange, `ssh-rsa` and `ssh-dss` host keys
 
     ./sslscan --pqc --fail-on=not-ready,inconclusive,p256-ca --targets=hosts.txt
 
-The conditions are `unreachable`; and with `--pqc` or `--ssh` a verdict (`not-ready`, `action-required` for that or worse, `not-post-quantum`, `inconclusive`), `fail` or `warn` for any finding that severe, a guidance id such as `cnsa-2.0` or `eu-acm-3.0` (TLS only; an unknown result counts as not met), or a finding id such as `p256-ca`. `inconclusive` also covers hosts that can't be reached. Exit code 1 means the command itself was wrong.
+The conditions are `unreachable`; and with `--pqc` or `--ssh` a verdict (`not-ready`, `action-required` for that or worse, `not-post-quantum`, `inconclusive`), `fail` or `warn` for any finding that severe, a guidance id such as `cnsa-2.0` or `eu-acm-3.0` (TLS only; an unknown result counts as not met), or a finding id such as `p256-ca`, which fails whenever that finding is reported as anything but a pass (some, such as `pq-authentication`, are only INFO). Finding ids apply to their own protocol: `ssh-*` ids to SSH servers, the others to TLS. `inconclusive` also covers hosts that can't be reached. Exit code 1 means the command itself was wrong.
 
 ### JSON output
 

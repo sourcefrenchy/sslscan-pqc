@@ -234,7 +234,7 @@ Exit with code 3 if any host meets one of these comma-separated conditions, and 
 \fBunreachable\fR works on its own; the others need \fB\-\-pqc\fR or \fB\-\-ssh\fR:
 \fBnot-ready\fR, \fBaction-required\fR (that or worse), \fBnot-post-quantum\fR and \fBinconclusive\fR for verdicts;
 \fBfail\fR and \fBwarn\fR for any finding that severe or worse; a guidance id such as \fBcnsa-2.0\fR (TLS only), which fails unless it is met (an unknown result fails too);
-or a finding id such as \fBp256-ca\fR, which fails when that finding is a warning or a failure.
+or a finding id such as \fBp256-ca\fR, which fails when that finding is reported as anything but a pass. \fBssh-*\fR ids apply to SSH servers, the others to TLS.
 \fBinconclusive\fR also fails on hosts that can't be reached.
 .br
 .TP
