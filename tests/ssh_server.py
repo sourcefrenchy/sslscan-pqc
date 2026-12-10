@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """A fake SSH server for tests: sends an identification line and a KEXINIT, then waits for the client to close.
+It can't do key exchange, so it hangs up once the client sends a binary packet.
 
 Usage: ssh_server.py <port> <banner> <kex list> <host key list> [mode]
 Modes: normal (default), preamble (text lines before the banner), no-kexinit, huge-packet, ssh1.
@@ -43,9 +44,13 @@ def serve(conn, banner, kex, host_keys, mode):
         return
     conn.sendall(kexinit(kex, host_keys))
     conn.settimeout(5)
+    received = b""
     try:
-        while conn.recv(4096):
-            pass
+        while data := conn.recv(4096):
+            received += data
+            line_end = received.find(b"\n")
+            if line_end >= 0 and len(received) > line_end + 1:  # A packet after the client's identification line.
+                return
     except OSError:
         pass
 

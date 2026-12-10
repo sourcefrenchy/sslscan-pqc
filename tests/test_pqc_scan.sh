@@ -335,8 +335,9 @@ expect '<ssh verdict="not-ready" banner="SSH-2.0-OpenSSH_8.9p1 Ubuntu-3">' 'id="
 expect_exit 0
 
 ssh_scan "SSH, ML-KEM" "SSH-2.0-OpenSSH_10.0" "mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256,ext-info-s,kex-strict-s-v00@openssh.com" "ssh-ed25519" preamble --fail-on=not-ready,fail
-expect '<ssh verdict="key-exchange-ready"' 'id="ssh-pq-key-exchange" severity="pass"' 'id="ssh-classical-fallback" severity="info"' '<ssh-kex name="mlkem768x25519-sha256" kind="mlkem" />'
-refuse 'ext-info-s' 'id="ssh-software"'
+expect '<ssh verdict="key-exchange-ready"' 'id="ssh-pq-key-exchange" severity="pass"' 'id="ssh-classical-fallback" severity="info"' '<ssh-kex name="mlkem768x25519-sha256" kind="mlkem" />' \
+  '<ssh-kex-proof kex="mlkem768x25519-sha256" result="untested" />'
+refuse 'ext-info-s' 'id="ssh-software"' 'id="ssh-pq-kex-unproven"'
 expect_exit 0
 
 ssh_scan "SSH, ML-DSA host key" "SSH-2.0-test" "mlkem1024nistp384-sha384" "ssh-mldsa-87" normal
@@ -382,12 +383,41 @@ if [ -n "$SSHD" ] && command -v ssh-keygen >/dev/null; then
     run "$DIR/none" --ssh "127.0.0.1:$PORT"
     if [ "$kex" = default ]; then
       expect '<ssh-host-key name="ssh-ed25519" kind="classical" />'
-      if grep -q 'OpenSSH_\(9\.9\|[1-9][0-9]\)' "$DIR/out.xml"; then expect 'kind="mlkem"' '<ssh verdict="key-exchange-ready"'; fi
+      if grep -q 'OpenSSH_\(9\.9\|[1-9][0-9]\)' "$DIR/out.xml"; then
+        expect 'kind="mlkem"' '<ssh verdict="key-exchange-ready"' '<ssh-kex-proof kex="mlkem768x25519-sha256" result="proven" host-key="ssh-ed25519" />'
+      fi
     else
       expect '<ssh verdict="not-ready"' 'id="ssh-pq-key-exchange" severity="fail"'
     fi
     kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null; SERVER=
   done
+
+  # Every host key type signs the exchange; and a server whose ML-KEM exchange can't complete (a proxy changes the
+  # ciphertext) fails, while curve25519-sha256 still completes.
+  if "$SSHD" -G -f /dev/null -h "$DIR/ssh_host_key" 2>/dev/null | grep -qi '^kexalgorithms.*mlkem768x25519-sha256'; then
+    for type in "ecdsa -b 384" "rsa -b 3072"; do
+      ssh-keygen -q -t $type -N '' -f "$DIR/ssh_host_${type%% *}"
+    done
+    for case in "ecdsa ecdsa-sha2-nistp384 proven" "rsa rsa-sha2-512 proven" "ed25519 - failed"; do
+      set -- $case
+      key="$DIR/ssh_host_$1"; [ "$1" = ed25519 ] && key="$DIR/ssh_host_key"
+      NAME="real sshd, mlkem768x25519-sha256 $3 ($1)"
+      PORT=$((PORT + 2))
+      "$SSHD" -D -e -f /dev/null -p "$((PORT - 1))" -h "$key" -o PidFile=none -o ListenAddress=127.0.0.1 \
+        -o KexAlgorithms=mlkem768x25519-sha256,curve25519-sha256 2>"$DIR/sshd.log" & SERVER=$!
+      target=$((PORT - 1))
+      if [ "$3" = failed ]; then python3 tests/ssh_tamper_proxy.py "$PORT" "$((PORT - 1))" & EXTRA=$!; target=$PORT; fi
+      for _ in $(seq 50); do python3 -c "import socket; socket.create_connection(('127.0.0.1', $target), 1)" 2>/dev/null && break; sleep 0.1; done
+      run "$DIR/none" --ssh "127.0.0.1:$target"
+      if [ "$3" = proven ]; then
+        expect "<ssh-kex-proof kex=\"mlkem768x25519-sha256\" result=\"proven\" host-key=\"$2\" />" '<ssh verdict="key-exchange-ready"'
+      else
+        expect '<ssh-kex-proof kex="mlkem768x25519-sha256" result="failed" error="the host key'"'"'s signature doesn'"'"'t match the exchange" />' \
+          'id="ssh-pq-kex-unproven" severity="fail"' 'id="ssh-pq-key-exchange" severity="fail"' '<ssh verdict="not-ready"'
+      fi
+      kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+    done
+  fi
 else
   echo "test_pqc_scan: no sshd, skipping the real SSH server tests"
 fi

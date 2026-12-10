@@ -233,6 +233,19 @@ struct pqc_ssh {
   char host_keys[PQC_SSH_MAX_PACKET];
   char ciphers[PQC_SSH_MAX_PACKET]; /* Server to client. */
   char macs[PQC_SSH_MAX_PACKET];    /* Server to client. */
+  int kex_proof;          /* enum pqc_ssh_proof, for mlkem768x25519-sha256. */
+  char proof_host_key[64];  /* The host key algorithm that signed it. */
+  char proof_error[128];    /* Why it failed. */
+};
+
+/* Whether a complete mlkem768x25519-sha256 key exchange was signed by the server's host key. */
+enum pqc_ssh_proof { PQC_SSH_PROOF_UNTESTED, PQC_SSH_PROOF_PROVEN, PQC_SSH_PROOF_FAILED };
+
+/* SSH_MSG_KEX_ECDH_REPLY (RFC 5656, section 4), which RFC 10042 and RFC 8731 reuse.  Pointers are into the payload. */
+struct pqc_ssh_kex_reply {
+  const unsigned char *host_key, *server_value, *sig;
+  size_t host_key_len, server_value_len, sig_len;
+  char sig_alg[64];         /* The signature's algorithm name. */
 };
 
 /* IKEv2 (RFC 7296).  Transform IDs are from the IANA IKEv2 registry (November 2026). */
@@ -283,6 +296,8 @@ const char *pqc_severity_id(enum pqc_severity severity);
 const char *pqc_result_id(enum pqc_result result);
 int pqc_ssh_parse_kexinit(const unsigned char *payload, size_t len, struct pqc_ssh *out);
 void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *report);
+int pqc_ssh_get_string(const unsigned char *p, size_t len, size_t *pos, const unsigned char **out, size_t *out_len);
+int pqc_ssh_parse_kex_reply(const unsigned char *payload, size_t len, struct pqc_ssh_kex_reply *out);
 const char *pqc_ssh_kex_kind_id(const char *name);
 const char *pqc_ssh_host_key_kind_id(const char *name);
 int pqc_finding_id_known(const char *id);

@@ -1161,6 +1161,64 @@ static size_t ike_response(unsigned char *m, const unsigned char spi[8], const u
   return n;
 }
 
+static size_t put_string(unsigned char *out, const void *p, size_t len) {
+  out[0] = (unsigned char)(len >> 24), out[1] = (unsigned char)(len >> 16), out[2] = (unsigned char)(len >> 8), out[3] = (unsigned char)len;
+  memcpy(out + 4, p, len);
+  return 4 + len;
+}
+
+static void test_ssh_kex_proof(void) {
+  unsigned char msg[256], blob[128], key[64] = {0}, value[32] = {0}, sig[64] = {0};
+  size_t blob_len = put_string(blob, "ssh-ed25519", 11);
+  blob_len += put_string(blob + blob_len, sig, sizeof(sig));
+  size_t len = 1;
+  msg[0] = 31;
+  len += put_string(msg + len, key, sizeof(key));
+  len += put_string(msg + len, value, sizeof(value));
+  len += put_string(msg + len, blob, blob_len);
+
+  struct pqc_ssh_kex_reply r;
+  CHECK(pqc_ssh_parse_kex_reply(msg, len, &r));
+  CHECK(r.host_key_len == 64 && r.server_value_len == 32 && r.sig_len == 64 && strcmp(r.sig_alg, "ssh-ed25519") == 0);
+  CHECK(r.host_key == msg + 5 && r.sig == msg + len - 64);
+  for (size_t cut = 0; cut < len; cut++) /* Every truncation is refused. */
+    CHECK(!pqc_ssh_parse_kex_reply(msg, cut, &r));
+  msg[len] = 0;
+  CHECK(!pqc_ssh_parse_kex_reply(msg, len + 1, &r)); /* Nothing may follow. */
+  msg[0] = 30;
+  CHECK(!pqc_ssh_parse_kex_reply(msg, len, &r));
+  msg[0] = 31;
+  msg[len - 64 - 4 - 11] = '\n'; /* A control character in the algorithm name. */
+  CHECK(!pqc_ssh_parse_kex_reply(msg, len, &r));
+  msg[1] = 0xff; /* A length past the end. */
+  CHECK(!pqc_ssh_parse_kex_reply(msg, len, &r));
+
+  struct pqc_ssh ssh;
+  struct pqc_report rep;
+  memset(&ssh, 0, sizeof(ssh));
+  strcpy(ssh.banner, "SSH-2.0-OpenSSH_10.0");
+  strcpy(ssh.kex, "mlkem768x25519-sha256,curve25519-sha256");
+  strcpy(ssh.host_keys, "ssh-ed25519");
+  ssh.kex_proof = PQC_SSH_PROOF_PROVEN;
+  strcpy(ssh.proof_host_key, "ssh-ed25519");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_PASS && strstr(find(&rep, "ssh-pq-key-exchange")->text, "signed by the ssh-ed25519") != NULL);
+  CHECK(find(&rep, "ssh-pq-kex-unproven") == NULL && rep.verdict == PQC_KEX_READY);
+
+  ssh.kex_proof = PQC_SSH_PROOF_FAILED; /* It no longer counts... */
+  ssh.proof_host_key[0] = '\0';
+  strcpy(ssh.proof_error, "the host key's signature doesn't match the exchange");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-kex-unproven") == PQC_FAIL && strstr(find(&rep, "ssh-pq-kex-unproven")->text, "doesn't match") != NULL);
+  CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_FAIL && rep.verdict == PQC_NOT_READY);
+  CHECK(find(&rep, "ssh-classical-fallback") == NULL);
+
+  strcpy(ssh.kex, "curve25519-sha256,mlkem768x25519-sha256,mlkem1024nistp384-sha384"); /* ...but the other ML-KEM one does. */
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_PASS && strstr(find(&rep, "ssh-pq-key-exchange")->text, "mlkem768x25519") == NULL);
+  CHECK(severity(&rep, "ssh-pq-kex-unproven") == PQC_FAIL && rep.verdict == PQC_KEX_READY);
+}
+
 static void test_unproven(void) {
   struct pqc_facts f = good_site();
   struct pqc_report r;
@@ -1290,6 +1348,7 @@ int main(void) {
   test_origin();
   test_ike();
   test_unproven();
+  test_ssh_kex_proof();
   if (failures == 0)
     puts("test_pqc: all tests passed");
   return failures != 0;

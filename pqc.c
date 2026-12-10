@@ -1122,6 +1122,7 @@ static const struct {
   {"ssh-pq-key-exchange", "No standard post-quantum SSH key exchange"},
   {"ssh-software", "OpenSSH too old for ML-KEM"},
   {"ssh-weak-host-key", "SSH host keys with SHA-1 or DSA"},
+  {"ssh-pq-kex-unproven", "SSH post-quantum key exchange offered, but no exchange completes"},
   {"ssh-weak-key-exchange", "SSH key exchange with SHA-1 or a small group"},
   {"ike-no-proposal", "IKEv2 responder accepted no proposal"},
   {"ike-pq-key-exchange", "No post-quantum IKEv2 key exchange"},
@@ -1263,6 +1264,41 @@ static int ssh_name_list(const unsigned char *p, size_t len, size_t *pos, char *
   return 1;
 }
 
+/* Reads an SSH string (RFC 4251, section 5) at *pos.  Returns false if it runs past the end. */
+int pqc_ssh_get_string(const unsigned char *p, size_t len, size_t *pos, const unsigned char **out, size_t *out_len) {
+  if (*pos > len || len - *pos < 4)
+    return 0;
+  size_t n = (size_t)p[*pos] << 24 | (size_t)p[*pos + 1] << 16 | (size_t)p[*pos + 2] << 8 | p[*pos + 3];
+  if (n > len - *pos - 4)
+    return 0;
+  *out = p + *pos + 4;
+  *out_len = n;
+  *pos += 4 + n;
+  return 1;
+}
+
+/* Parses SSH_MSG_KEX_ECDH_REPLY: the host key, the server's key exchange value, and the signature, whose algorithm
+   name must be printable.  The input is untrusted; nothing may follow the signature. */
+int pqc_ssh_parse_kex_reply(const unsigned char *p, size_t len, struct pqc_ssh_kex_reply *out) {
+  struct pqc_ssh_kex_reply r;
+  const unsigned char *blob, *name;
+  size_t pos = 1, blob_len, name_len, blob_pos = 0;
+
+  memset(&r, 0, sizeof(r));
+  if (len < 1 || p[0] != 31 || !pqc_ssh_get_string(p, len, &pos, &r.host_key, &r.host_key_len) ||
+      !pqc_ssh_get_string(p, len, &pos, &r.server_value, &r.server_value_len) || !pqc_ssh_get_string(p, len, &pos, &blob, &blob_len) ||
+      pos != len || !pqc_ssh_get_string(blob, blob_len, &blob_pos, &name, &name_len) ||
+      !pqc_ssh_get_string(blob, blob_len, &blob_pos, &r.sig, &r.sig_len) || blob_pos != blob_len ||
+      name_len == 0 || name_len >= sizeof(r.sig_alg))
+    return 0;
+  for (size_t i = 0; i < name_len; i++)
+    if (name[i] < 0x21 || name[i] > 0x7e)
+      return 0;
+  memcpy(r.sig_alg, name, name_len);
+  *out = r;
+  return 1;
+}
+
 /* Parses the payload of SSH_MSG_KEXINIT (RFC 4253, section 7.1).  The input is untrusted. */
 int pqc_ssh_parse_kexinit(const unsigned char *p, size_t len, struct pqc_ssh *out) {
   size_t pos = 17; /* Message number and cookie. */
@@ -1355,16 +1391,39 @@ void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *rep) {
   int n_mlkem = 0, n_draft = 0, n_sntrup = 0, n_classical = 0, n_weak = 0, n_pq_keys = 0, n_weak_keys = 0, major, minor;
 
   memset(rep, 0, sizeof(*rep));
-  ssh_each(ssh->kex, ssh_kex_kind, SSH_MLKEM, mlkem, sizeof(mlkem), &n_mlkem);
-  ssh_each(ssh->kex, ssh_kex_kind, SSH_MLKEM_DRAFT, draft, sizeof(draft), &n_draft);
-  ssh_each(ssh->kex, ssh_kex_kind, SSH_SNTRUP, sntrup, sizeof(sntrup), &n_sntrup);
-  ssh_each(ssh->kex, ssh_kex_kind, SSH_CLASSICAL, classical, sizeof(classical), &n_classical);
-  ssh_each(ssh->kex, ssh_kex_kind, SSH_WEAK, weak, sizeof(weak), &n_weak);
+  /* A key exchange that is offered but doesn't complete doesn't count. */
+  static const char proved[] = "mlkem768x25519-sha256";
+  const char *kex = ssh->kex;
+  char *without = NULL;
+  if (ssh->kex_proof == PQC_SSH_PROOF_FAILED && (without = malloc(strlen(ssh->kex) + 1)) != NULL) {
+    without[0] = '\0';
+    for (const char *p = ssh->kex; *p;) {
+      size_t n = strcspn(p, ",");
+      if (n != sizeof(proved) - 1 || strncmp(p, proved, n) != 0) {
+        if (without[0])
+          strcat(without, ",");
+        strncat(without, p, n);
+      }
+      p += n + (p[n] == ',');
+    }
+    kex = without;
+  }
+  ssh_each(kex, ssh_kex_kind, SSH_MLKEM, mlkem, sizeof(mlkem), &n_mlkem);
+  ssh_each(kex, ssh_kex_kind, SSH_MLKEM_DRAFT, draft, sizeof(draft), &n_draft);
+  ssh_each(kex, ssh_kex_kind, SSH_SNTRUP, sntrup, sizeof(sntrup), &n_sntrup);
+  ssh_each(kex, ssh_kex_kind, SSH_CLASSICAL, classical, sizeof(classical), &n_classical);
+  ssh_each(kex, ssh_kex_kind, SSH_WEAK, weak, sizeof(weak), &n_weak);
   ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_PQ_SIG, pq_keys, sizeof(pq_keys), &n_pq_keys);
   ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_WEAK, weak_keys, sizeof(weak_keys), &n_weak_keys);
+  free(without);
   int pq_kex = n_mlkem + n_draft + n_sntrup > 0;
 
-  if (n_mlkem > 0)
+  if (ssh->kex_proof == PQC_SSH_PROOF_FAILED)
+    add(rep, "ssh-pq-kex-unproven", PQC_FAIL, "Check the SSH server and anything in front of it: clients that choose mlkem768x25519-sha256 can't connect, and it is not counted here.", "RFC 10042",
+        "mlkem768x25519-sha256 is offered, but no exchange with it completes, while a classical one does (%s)", ssh->proof_error);
+  if (n_mlkem > 0 && ssh->kex_proof == PQC_SSH_PROOF_PROVEN)
+    add(rep, "ssh-pq-key-exchange", PQC_PASS, NULL, NULL, "Post-quantum key exchange is offered: %s. A complete mlkem768x25519-sha256 exchange was signed by the %s host key", mlkem, ssh->proof_host_key);
+  else if (n_mlkem > 0)
     add(rep, "ssh-pq-key-exchange", PQC_PASS, NULL, NULL, "Post-quantum key exchange is offered: %s", mlkem);
   else if (n_draft > 0)
     add(rep, "ssh-pq-key-exchange", PQC_WARN, "Also enable mlkem768x25519-sha256 (RFC 10042), which current OpenSSH clients use.", "RFC 10042",

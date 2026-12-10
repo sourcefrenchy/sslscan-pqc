@@ -107,6 +107,8 @@
 #include <openssl/x509v3.h>
 #include <openssl/ocsp.h>
 #include <openssl/rand.h>
+#include <openssl/core_names.h>
+#include <openssl/param_build.h>
 #include <time.h>
 #ifdef __linux__
     #include <arpa/inet.h>
@@ -8357,7 +8359,7 @@ int testPQC(struct sslCheckOptions *options) {
 }
 
 /* Reads the server's identification line, skipping any lines before it (RFC 4253, section 4.2). */
-static int sshReadBanner(int s, char *banner, size_t len, time_t deadline) {
+static int sshReadBanner(int s, char *banner, size_t len, time_t deadline, char *raw) {
   for (int lines = 0; lines < 32; lines++) {
     char line[256];
     size_t n = 0;
@@ -8376,6 +8378,8 @@ static int sshReadBanner(int s, char *banner, size_t len, time_t deadline) {
     line[n] = '\0';
     if (strncmp(line, "SSH-", 4) == 0) {
       pqcCopyPrintable(banner, len, line);
+      if (raw != NULL) /* As sent, without CR LF: it goes into the exchange hash.  At least 256 bytes. */
+        memcpy(raw, line, n + 1);
       return strncmp(line, "SSH-2.0-", 8) == 0 || strncmp(line, "SSH-1.99-", 9) == 0;
     }
   }
@@ -8383,7 +8387,7 @@ static int sshReadBanner(int s, char *banner, size_t len, time_t deadline) {
 }
 
 /* Reads the server's first binary packet, which must be its KEXINIT.  There is no encryption or MAC yet. */
-static int sshReadKexinit(int s, struct pqc_ssh *ssh, time_t deadline) {
+static int sshReadKexinit(int s, struct pqc_ssh *ssh, time_t deadline, bs *raw) {
   unsigned char header[4], *packet = NULL;
   int ok = false;
   if (!pqcReadBytes(s, header, sizeof(header), deadline))
@@ -8393,6 +8397,8 @@ static int sshReadKexinit(int s, struct pqc_ssh *ssh, time_t deadline) {
     return false;
   if (pqcReadBytes(s, packet, len, deadline) && (size_t)packet[0] + 1 < len)
     ok = pqc_ssh_parse_kexinit(packet + 1, len - 1 - packet[0], ssh);
+  if (ok && raw != NULL) /* The payload goes into the exchange hash. */
+    bs_append_bytes(raw, packet + 1, len - 1 - packet[0]);
   free(packet);
   return ok;
 }
@@ -8430,6 +8436,347 @@ static void sshPrintList(struct sslCheckOptions *options, struct json *parent, c
 }
 
 /* Reads what an SSH server offers before key exchange, and assesses it for post-quantum readiness. */
+/* SSH key exchange, far enough to check the server's signature over the exchange hash (RFC 4253, section 8). */
+static void sshPutU32(bs *b, uint32_t u) {
+  unsigned char be[4] = {(unsigned char)(u >> 24), (unsigned char)(u >> 16), (unsigned char)(u >> 8), (unsigned char)u};
+  bs_append_bytes(b, be, 4);
+}
+
+static void sshPutString(bs *b, const void *p, size_t len) {
+  sshPutU32(b, (uint32_t)len);
+  if (len > 0)
+    bs_append_bytes(b, (unsigned char *)p, len);
+}
+
+/* Whether a comma-separated name-list has 'name'. */
+static int sshListHas(const char *list, const char *name) {
+  size_t len = strlen(name);
+  for (const char *p = list; *p;) {
+    size_t n = strcspn(p, ",");
+    if (n == len && strncmp(p, name, n) == 0)
+      return true;
+    p += n + (p[n] == ',');
+  }
+  return false;
+}
+
+static int sshSendPacket(int s, bs *payload) {
+  size_t len = bs_get_len(payload), pad = 8 - (len + 5) % 8;
+  unsigned char padding[16] = {0}, pad_len;
+  bs *packet = NULL;
+  if (pad < 4)
+    pad += 8;
+  pad_len = (unsigned char)pad;
+  bs_new(&packet);
+  sshPutU32(packet, (uint32_t)(len + 1 + pad));
+  bs_append_bytes(packet, &pad_len, 1);
+  bs_append_bs(packet, payload);
+  bs_append_bytes(packet, padding, pad);
+  size_t total = bs_get_len(packet);
+  int ok = send(s, (const char *)bs_get_bytes(packet), total, 0) == (int)total;
+  bs_free(&packet);
+  return ok;
+}
+
+/* Reads one unencrypted packet and returns its payload, which the caller frees.  Skips SSH_MSG_IGNORE and SSH_MSG_DEBUG. */
+static unsigned char *sshReadPacket(int s, size_t *len, time_t deadline) {
+  for (int skipped = 0; skipped < 16; skipped++) {
+    unsigned char header[4], *packet;
+    if (!pqcReadBytes(s, header, sizeof(header), deadline))
+      return NULL;
+    size_t n = (size_t)header[0] << 24 | (size_t)header[1] << 16 | (size_t)header[2] << 8 | header[3];
+    if (n < 5 || n > PQC_SSH_MAX_PACKET || (packet = malloc(n)) == NULL)
+      return NULL;
+    if (!pqcReadBytes(s, packet, n, deadline) || (size_t)packet[0] + 1 >= n) {
+      free(packet);
+      return NULL;
+    }
+    size_t payload_len = n - 1 - packet[0];
+    memmove(packet, packet + 1, payload_len);
+    if (packet[0] != 2 && packet[0] != 4) {
+      *len = payload_len;
+      return packet;
+    }
+    free(packet);
+  }
+  return NULL;
+}
+
+/* Makes an EVP_PKEY from OSSL_PARAMs, for the host keys. */
+static EVP_PKEY *sshKeyFromParams(const char *type, OSSL_PARAM_BLD *bld) {
+  OSSL_PARAM *params = bld ? OSSL_PARAM_BLD_to_param(bld) : NULL;
+  EVP_PKEY_CTX *ctx = params ? EVP_PKEY_CTX_new_from_name(NULL, type, NULL) : NULL;
+  EVP_PKEY *key = NULL;
+  if (ctx == NULL || EVP_PKEY_fromdata_init(ctx) != 1 || EVP_PKEY_fromdata(ctx, &key, EVP_PKEY_PUBLIC_KEY, params) != 1)
+    key = NULL;
+  EVP_PKEY_CTX_free(ctx);
+  OSSL_PARAM_free(params);
+  return key;
+}
+
+/* An mpint (RFC 4251, section 5) that must not be negative. */
+static BIGNUM *sshBignum(const unsigned char *p, size_t len) {
+  return len > 0 && (p[0] & 0x80) ? NULL : BN_bin2bn(p, (int)len, NULL);
+}
+
+/* Checks the server's signature over the exchange hash 'h' with host key K_S, for host key algorithm 'alg'
+   (RFC 8709, RFC 5656, RFC 8332).  The host key itself isn't trusted: only its signature over the shared secret matters here. */
+static int sshVerifySignature(const char *alg, const unsigned char *ks, size_t ks_len, const struct pqc_ssh_kex_reply *reply, const unsigned char *h, size_t h_len) {
+  const unsigned char *type, *a = NULL, *b = NULL, *sig = reply->sig;
+  size_t type_len, a_len = 0, b_len = 0, pos = 0, sig_len = reply->sig_len;
+  const EVP_MD *md = NULL;
+  EVP_PKEY *key = NULL;
+  unsigned char *der = NULL;
+  int ok = false;
+
+  if (strcmp(reply->sig_alg, alg) != 0 || !pqc_ssh_get_string(ks, ks_len, &pos, &type, &type_len))
+    return false;
+#define TYPE_IS(name) (type_len == strlen(name) && memcmp(type, name, type_len) == 0)
+  if (strcmp(alg, "ssh-ed25519") == 0) {
+    if (TYPE_IS("ssh-ed25519") && pqc_ssh_get_string(ks, ks_len, &pos, &a, &a_len) && pos == ks_len && a_len == 32 && sig_len == 64)
+      key = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, NULL, a, 32);
+  } else if (strncmp(alg, "ecdsa-sha2-nistp", 16) == 0) {
+    const char *bits = alg + 16, *group = NULL;
+    if (strcmp(bits, "256") == 0) { group = "P-256"; md = EVP_sha256(); }
+    else if (strcmp(bits, "384") == 0) { group = "P-384"; md = EVP_sha384(); }
+    else if (strcmp(bits, "521") == 0) { group = "P-521"; md = EVP_sha512(); }
+    const unsigned char *curve, *r, *s;
+    size_t curve_len, r_len, s_len, sig_pos = 0;
+    if (group != NULL && TYPE_IS(alg) && pqc_ssh_get_string(ks, ks_len, &pos, &curve, &curve_len) && curve_len == 8 &&
+        memcmp(curve, alg + 11, 8) == 0 && pqc_ssh_get_string(ks, ks_len, &pos, &a, &a_len) && pos == ks_len &&
+        pqc_ssh_get_string(sig, sig_len, &sig_pos, &r, &r_len) && pqc_ssh_get_string(sig, sig_len, &sig_pos, &s, &s_len) && sig_pos == sig_len) {
+      OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
+      if (bld != NULL && OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME, group, 0) &&
+          OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, a, a_len))
+        key = sshKeyFromParams("EC", bld);
+      OSSL_PARAM_BLD_free(bld);
+      /* The signature is two mpints; OpenSSL wants DER. */
+      ECDSA_SIG *ecdsa = ECDSA_SIG_new();
+      BIGNUM *br = sshBignum(r, r_len), *bs_ = sshBignum(s, s_len);
+      int der_len = -1;
+      if (ecdsa != NULL && br != NULL && bs_ != NULL && ECDSA_SIG_set0(ecdsa, br, bs_) == 1) {
+        br = bs_ = NULL;
+        der_len = i2d_ECDSA_SIG(ecdsa, &der);
+      }
+      BN_free(br);
+      BN_free(bs_);
+      ECDSA_SIG_free(ecdsa);
+      if (der_len <= 0) {
+        EVP_PKEY_free(key);
+        key = NULL;
+      } else {
+        sig = der;
+        sig_len = (size_t)der_len;
+      }
+    }
+  } else if (strcmp(alg, "rsa-sha2-256") == 0 || strcmp(alg, "rsa-sha2-512") == 0) {
+    md = alg[8] == '2' ? EVP_sha256() : EVP_sha512();
+    if (TYPE_IS("ssh-rsa") && pqc_ssh_get_string(ks, ks_len, &pos, &a, &a_len) && pqc_ssh_get_string(ks, ks_len, &pos, &b, &b_len) && pos == ks_len) {
+      BIGNUM *e = sshBignum(a, a_len), *n = sshBignum(b, b_len);
+      OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
+      if (e != NULL && n != NULL && BN_num_bits(n) >= 1024 && bld != NULL && OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_N, n) &&
+          OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_RSA_E, e))
+        key = sshKeyFromParams("RSA", bld);
+      OSSL_PARAM_BLD_free(bld);
+      BN_free(e);
+      BN_free(n);
+    }
+  }
+#undef TYPE_IS
+
+  EVP_MD_CTX *ctx = key != NULL ? EVP_MD_CTX_new() : NULL;
+  ok = ctx != NULL && EVP_DigestVerifyInit(ctx, NULL, md, NULL, key) == 1 && EVP_DigestVerify(ctx, sig, sig_len, h, h_len) == 1;
+  EVP_MD_CTX_free(ctx);
+  EVP_PKEY_free(key);
+  OPENSSL_free(der);
+  ERR_clear_error();
+  return ok;
+}
+
+/* X25519 with the server's public value.  OpenSSL refuses an all-zero result (RFC 7748, section 6.1). */
+static int sshX25519(EVP_PKEY *mine, const unsigned char *peer, unsigned char out[32]) {
+  EVP_PKEY *theirs = EVP_PKEY_new_raw_public_key(EVP_PKEY_X25519, NULL, peer, 32);
+  EVP_PKEY_CTX *ctx = theirs ? EVP_PKEY_CTX_new_from_pkey(NULL, mine, NULL) : NULL;
+  size_t len = 32;
+  int ok = ctx != NULL && EVP_PKEY_derive_init(ctx) == 1 && EVP_PKEY_derive_set_peer(ctx, theirs) == 1 &&
+           EVP_PKEY_derive(ctx, out, &len) == 1 && len == 32;
+  EVP_PKEY_CTX_free(ctx);
+  EVP_PKEY_free(theirs);
+  return ok;
+}
+
+/* Runs key exchange 'kex' (mlkem768x25519-sha256 from RFC 10042, or curve25519-sha256 from RFC 8731) up to the server's
+   signed reply, and checks the signature.  The exchange hash covers the shared secret, so a valid signature proves the
+   server completed the exchange.  Returns 1 if it did, 0 if it did not (with the reason in 'why'), and -1 if it can't be
+   tried: no host key algorithm in common, or the exchange can't be made here.  On 1, 'host_key' gets the algorithm. */
+static int sshProveKex(struct sslCheckOptions *options, const char *kex, const char *server_host_keys, char *host_key, size_t host_key_len, char *why, size_t why_len) {
+  static const char *const host_keys[] = {"ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "rsa-sha2-512", "rsa-sha2-256"};
+  static const char hello[] = "SSH-2.0-sslscan";
+  const int mlkem = strcmp(kex, "mlkem768x25519-sha256") == 0;
+  const char *alg = NULL, *fail = "the connection ended before the server's reply";
+  struct pqc_ssh *server = calloc(1, sizeof(*server));
+  bs *i_c = NULL, *i_s = NULL, *q_c = NULL, *msg = NULL, *hash_input = NULL;
+  EVP_PKEY *kem = NULL, *x25519 = NULL;
+  unsigned char *reply_payload = NULL, *ek = NULL, cookie[16], x25519_pub[32], shared[64], k[33], h[32];
+  char v_s[256] = "", banner[256];
+  size_t ek_len = 0, reply_len = 0, x_len = sizeof(x25519_pub), k_len = 0;
+  int s = 0, ret = -1;
+
+  for (size_t i = 0; i < sizeof(host_keys) / sizeof(host_keys[0]) && alg == NULL; i++)
+    if (sshListHas(server_host_keys, host_keys[i]))
+      alg = host_keys[i];
+  bs_new(&i_c); bs_new(&i_s); bs_new(&q_c); bs_new(&msg); bs_new(&hash_input);
+  if (server == NULL || alg == NULL || RAND_bytes(cookie, sizeof(cookie)) != 1 || (x25519 = EVP_PKEY_Q_keygen(NULL, NULL, "X25519")) == NULL ||
+      EVP_PKEY_get_raw_public_key(x25519, x25519_pub, &x_len) != 1 || x_len != 32)
+    goto done;
+  if (mlkem) { /* The client's value is the ML-KEM-768 encapsulation key, then the X25519 public key. */
+    if ((kem = EVP_PKEY_Q_keygen(NULL, NULL, "ML-KEM-768")) == NULL || (ek_len = EVP_PKEY_get1_encoded_public_key(kem, &ek)) != 1184)
+      goto done;
+    bs_append_bytes(q_c, ek, ek_len);
+  }
+  bs_append_bytes(q_c, x25519_pub, 32);
+
+  /* Our KEXINIT offers only this key exchange and one host key algorithm, so the server has no choice to make. */
+  unsigned char kexinit = 20, zero[5] = {0};
+  bs_append_bytes(i_c, &kexinit, 1);
+  bs_append_bytes(i_c, cookie, sizeof(cookie));
+  const char *lists[] = {kex, alg, "aes128-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com",
+    "aes128-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com",
+    "hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-512",
+    "hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-512", "none", "none", "", ""};
+  for (size_t i = 0; i < sizeof(lists) / sizeof(lists[0]); i++)
+    sshPutString(i_c, lists[i], strlen(lists[i]));
+  bs_append_bytes(i_c, zero, 5); /* first_kex_packet_follows, reserved. */
+
+  ret = 0;
+  const time_t deadline = time(NULL) + 10;
+  char line[sizeof(hello) + 2];
+  snprintf(line, sizeof(line), "%s\r\n", hello);
+  if ((s = tcpConnect(options)) == 0) {
+    fail = "no connection";
+    goto done;
+  }
+  if (send(s, line, strlen(line), 0) != (int)strlen(line) || !sshReadBanner(s, banner, sizeof(banner), deadline, v_s) ||
+      !sshReadKexinit(s, server, deadline, i_s) || !sshSendPacket(s, i_c))
+    goto done;
+  unsigned char init = 30;
+  bs_append_bytes(msg, &init, 1);
+  sshPutString(msg, bs_get_bytes(q_c), bs_get_len(q_c));
+  if (!sshSendPacket(s, msg))
+    goto done;
+
+  struct pqc_ssh_kex_reply reply;
+  if ((reply_payload = sshReadPacket(s, &reply_len, deadline)) == NULL)
+    goto done;
+  if (reply_payload[0] == 1) {
+    fail = "the server disconnected instead of replying";
+    goto done;
+  }
+  if (!pqc_ssh_parse_kex_reply(reply_payload, reply_len, &reply)) {
+    fail = "the server's reply is malformed";
+    goto done;
+  }
+  if (reply.server_value_len != (mlkem ? 1088u + 32 : 32u)) {
+    fail = "the server's key exchange value has the wrong length";
+    goto done;
+  }
+
+  /* The shared secret K: for mlkem768x25519-sha256, SHA-256 of the ML-KEM secret then the X25519 one, as a string; for
+     curve25519-sha256, the X25519 secret as an mpint. */
+  const unsigned char *x25519_peer = reply.server_value + (mlkem ? 1088 : 0);
+  if (!sshX25519(x25519, x25519_peer, shared + (mlkem ? 32 : 0))) {
+    fail = "the server's X25519 value is invalid";
+    goto done;
+  }
+  if (mlkem) {
+    EVP_PKEY_CTX *dctx = EVP_PKEY_CTX_new_from_pkey(NULL, kem, NULL);
+    size_t ss_len = 32;
+    int decapsulated = dctx != NULL && EVP_PKEY_decapsulate_init(dctx, NULL) == 1 &&
+                       EVP_PKEY_decapsulate(dctx, shared, &ss_len, reply.server_value, 1088) == 1 && ss_len == 32;
+    EVP_PKEY_CTX_free(dctx);
+    unsigned int md_len = 0;
+    if (!decapsulated || EVP_Digest(shared, 64, k, &md_len, EVP_sha256(), NULL) != 1 || md_len != 32) {
+      ret = -1;
+      goto done;
+    }
+    k_len = 32;
+  } else {
+    size_t skip = 0;
+    while (skip < 31 && shared[skip] == 0)
+      skip++;
+    if (shared[skip] & 0x80)
+      k[k_len++] = 0;
+    memcpy(k + k_len, shared + skip, 32 - skip);
+    k_len += 32 - skip;
+  }
+
+  /* H = HASH(V_C || V_S || I_C || I_S || K_S || Q_C || Q_S || K), each as a string (an mpint is a string too). */
+  sshPutString(hash_input, hello, strlen(hello));
+  sshPutString(hash_input, v_s, strlen(v_s));
+  sshPutString(hash_input, bs_get_bytes(i_c), bs_get_len(i_c));
+  sshPutString(hash_input, bs_get_bytes(i_s), bs_get_len(i_s));
+  sshPutString(hash_input, reply.host_key, reply.host_key_len);
+  sshPutString(hash_input, bs_get_bytes(q_c), bs_get_len(q_c));
+  sshPutString(hash_input, reply.server_value, reply.server_value_len);
+  sshPutString(hash_input, k, k_len);
+  unsigned int h_len = 0;
+  if (EVP_Digest(bs_get_bytes(hash_input), bs_get_len(hash_input), h, &h_len, EVP_sha256(), NULL) != 1) {
+    ret = -1;
+    goto done;
+  }
+  if (!sshVerifySignature(alg, reply.host_key, reply.host_key_len, &reply, h, h_len)) {
+    fail = "the host key's signature doesn't match the exchange";
+    goto done;
+  }
+  snprintf(host_key, host_key_len, "%s", alg);
+  ret = 1;
+
+ done:
+  if (ret == 0)
+    snprintf(why, why_len, "%s", fail);
+  if (s != 0)
+    CLOSE(s);
+  OPENSSL_cleanse(shared, sizeof(shared));
+  OPENSSL_cleanse(k, sizeof(k));
+  free(reply_payload);
+  OPENSSL_free(ek);
+  EVP_PKEY_free(kem);
+  EVP_PKEY_free(x25519);
+  bs_free(&i_c); bs_free(&i_s); bs_free(&q_c); bs_free(&msg); bs_free(&hash_input);
+  free(server);
+  ERR_clear_error();
+  return ret;
+}
+
+/* Proves mlkem768x25519-sha256 if the server offers it.  It only fails if a classical exchange completes and the
+   post-quantum one still doesn't, so that a busy or rate-limited server isn't blamed. */
+static void sshProve(struct sslCheckOptions *options, struct pqc_ssh *ssh) {
+  static const char *const classical[] = {"curve25519-sha256", "curve25519-sha256@libssh.org"};
+  char why[128] = "", control_why[128], key[64];
+  if (!sshListHas(ssh->kex, "mlkem768x25519-sha256"))
+    return;
+  int r = sshProveKex(options, "mlkem768x25519-sha256", ssh->host_keys, ssh->proof_host_key, sizeof(ssh->proof_host_key), why, sizeof(why));
+  if (r == 0) {
+    SLEEPMS(250);
+    r = sshProveKex(options, "mlkem768x25519-sha256", ssh->host_keys, ssh->proof_host_key, sizeof(ssh->proof_host_key), why, sizeof(why));
+  }
+  if (r == 0) {
+    int control = -1;
+    for (size_t i = 0; i < sizeof(classical) / sizeof(classical[0]) && control == -1; i++)
+      if (sshListHas(ssh->kex, classical[i]))
+        control = sshProveKex(options, classical[i], ssh->host_keys, key, sizeof(key), control_why, sizeof(control_why));
+    if (control == 1) { /* A last try, now that the server is known to complete exchanges. */
+      r = sshProveKex(options, "mlkem768x25519-sha256", ssh->host_keys, ssh->proof_host_key, sizeof(ssh->proof_host_key), why, sizeof(why));
+      if (r == 0) {
+        ssh->kex_proof = PQC_SSH_PROOF_FAILED;
+        snprintf(ssh->proof_error, sizeof(ssh->proof_error), "%s", why);
+      }
+    }
+  }
+  if (r == 1)
+    ssh->kex_proof = PQC_SSH_PROOF_PROVEN;
+}
+
 int testSSH(struct sslCheckOptions *options) {
   struct pqc_ssh *ssh = calloc(1, sizeof(*ssh));
   struct pqc_report *report = calloc(1, sizeof(*report));
@@ -8449,8 +8796,8 @@ int testSSH(struct sslCheckOptions *options) {
 
   const time_t deadline = time(NULL) + 15;
   if ((s = tcpConnect(options)) != 0 && send(s, hello, sizeof(hello) - 1, 0) == (int)sizeof(hello) - 1 &&
-      sshReadBanner(s, ssh->banner, sizeof(ssh->banner), deadline))
-    ok = sshReadKexinit(s, ssh, deadline);
+      sshReadBanner(s, ssh->banner, sizeof(ssh->banner), deadline, NULL))
+    ok = sshReadKexinit(s, ssh, deadline, NULL);
   if (s != 0)
     close(s);
 
@@ -8478,6 +8825,7 @@ int testSSH(struct sslCheckOptions *options) {
     return false;
   }
 
+  sshProve(options, ssh);
   pqc_ssh_assess(ssh, report);
   printf("  %sSSH Post-Quantum Readiness:%s\n", COL_BLUE, RESET);
   printf("Server: %s\n", ssh->banner);
@@ -8489,6 +8837,31 @@ int testSSH(struct sslCheckOptions *options) {
   json_add_string(json, "banner", ssh->banner);
   json_add_string(json, "verdict", pqc_verdict_id(report->verdict));
   sshPrintList(options, json, "Key exchange", "key_exchange", "ssh-kex", ssh->kex, pqc_ssh_kex_kind_id);
+  if (sshListHas(ssh->kex, "mlkem768x25519-sha256")) {
+    static const char *const results[] = {"untested", "proven", "failed"};
+    struct json *proof = json_add_object(json, "kex_proof");
+    json_add_string(proof, "kex", "mlkem768x25519-sha256");
+    json_add_string(proof, "result", results[ssh->kex_proof]);
+    json_add_string(proof, "host_key", ssh->proof_host_key[0] ? ssh->proof_host_key : NULL);
+    json_add_string(proof, "error", ssh->proof_error[0] ? ssh->proof_error : NULL);
+    printf_xml("   <ssh-kex-proof kex=\"mlkem768x25519-sha256\" result=\"%s\"", results[ssh->kex_proof]);
+    if (ssh->proof_host_key[0]) {
+      printf_xml(" host-key=\"%s\"", ssh->proof_host_key);
+    }
+    if (ssh->proof_error[0] && options->xmlOutput) {
+      fprintf(options->xmlOutput, " error=\"");
+      pqcXmlText(options->xmlOutput, ssh->proof_error);
+      fprintf(options->xmlOutput, "\"");
+    }
+    printf_xml(" />\n");
+    if (ssh->kex_proof == PQC_SSH_PROOF_PROVEN) {
+      printf("  %smlkem768x25519-sha256%s completes: the %s host key signed the exchange\n", COL_GREEN, RESET, ssh->proof_host_key);
+    } else if (ssh->kex_proof == PQC_SSH_PROOF_FAILED) {
+      printf("  %smlkem768x25519-sha256%s is offered, but doesn't complete: %s\n", COL_RED, RESET, ssh->proof_error);
+    } else {
+      printf("  mlkem768x25519-sha256 could not be tested with a complete exchange\n");
+    }
+  }
   sshPrintList(options, json, "Host keys", "host_keys", "ssh-host-key", ssh->host_keys, pqc_ssh_host_key_kind_id);
   sshPrintList(options, json, "Ciphers", "ciphers", "ssh-cipher", ssh->ciphers, NULL);
   sshPrintList(options, json, "MACs", "macs", "ssh-mac", ssh->macs, NULL);
