@@ -181,8 +181,16 @@ check: sslscan
 	-$(CC) -o tests/quic_server ${LDFLAGS} ${CFLAGS} ${CPPFLAGS} tests/quic_server.c ${LIBS} # Needs OpenSSL 3.5's QUIC server; the test is skipped without it.
 	./tests/test_pqc_scan.sh
 
+# Fuzzes the parsers of what servers send, for FUZZ_SECONDS (needs a clang with libFuzzer; set FUZZ_CC to it).
+FUZZ_CC ?= clang
+FUZZ_SECONDS ?= 300
+fuzz:
+	$(FUZZ_CC) -std=gnu11 -g -O1 -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=undefined -o tests/fuzz_pqc tests/fuzz_pqc.c pqc.c
+	python3 tests/fuzz_seeds.py tests/fuzz_corpus
+	./tests/fuzz_pqc -max_len=4096 -max_total_time=$(FUZZ_SECONDS) tests/fuzz_corpus
+
 clean:
-	rm -f sslscan tests/test_pqc tests/test_json tests/test_export tests/quic_server
+	rm -f sslscan tests/test_pqc tests/test_json tests/test_export tests/quic_server tests/fuzz_pqc
 
 realclean: clean
 	if [ -d openssl ]; then ( rm -rf openssl ); fi;

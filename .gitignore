@@ -31,3 +31,9 @@ tests/test_json
 tests/test_export
 tests/*.dSYM/
 tests/quic_server
+tests/fuzz_pqc
+tests/fuzz_corpus/
+crash-*
+leak-*
+timeout-*
+oom-*
