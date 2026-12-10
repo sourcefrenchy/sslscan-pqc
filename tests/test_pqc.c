@@ -1219,6 +1219,29 @@ static void test_ssh_kex_proof(void) {
   CHECK(severity(&rep, "ssh-pq-kex-unproven") == PQC_FAIL && rep.verdict == PQC_KEX_READY);
 }
 
+static void test_quic(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+
+  pqc_assess(&f, &r);
+  CHECK(find(&r, "quic-pq-key-exchange") == NULL); /* Not asked for. */
+  f.quic_tested = 1;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "quic-pq-key-exchange") == PQC_INFO);
+  f.quic_answered = 1;
+  strcpy(f.quic_group, "X25519MLKEM768");
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "quic-pq-key-exchange") == PQC_PASS);
+  strcpy(f.quic_group, "x25519");
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "quic-pq-key-exchange") == PQC_FAIL && r.verdict == PQC_ACTION_REQUIRED);
+  f.quic_group[0] = '\0';
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "quic-pq-key-exchange") == PQC_FAIL && strstr(find(&r, "quic-pq-key-exchange")->text, "an unknown group") != NULL);
+  CHECK(pqc_group_by_name("P-256") == pqc_group_lookup(GROUP_SECP256R1) && pqc_group_by_name("x25519mlkem768") == pqc_group_lookup(GROUP_X25519MLKEM768));
+  CHECK(pqc_group_by_name("nonsense") == NULL);
+}
+
 static void test_unproven(void) {
   struct pqc_facts f = good_site();
   struct pqc_report r;
@@ -1349,6 +1372,7 @@ int main(void) {
   test_ike();
   test_unproven();
   test_ssh_kex_proof();
+  test_quic();
   if (failures == 0)
     puts("test_pqc: all tests passed");
   return failures != 0;

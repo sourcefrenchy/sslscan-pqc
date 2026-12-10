@@ -61,6 +61,20 @@ const struct pqc_group *pqc_group_lookup(uint16_t id) {
   return NULL;
 }
 
+/* By name, ignoring case; OpenSSL also calls secp256r1 and secp384r1 P-256 and P-384. */
+const struct pqc_group *pqc_group_by_name(const char *name) {
+  if (strcasecmp(name, "P-256") == 0)
+    name = "secp256r1";
+  else if (strcasecmp(name, "P-384") == 0)
+    name = "secp384r1";
+  else if (strcasecmp(name, "P-521") == 0)
+    name = "secp521r1";
+  for (size_t i = 0; i < sizeof(pqc_groups) / sizeof(pqc_groups[0]); i++)
+    if (strcasecmp(pqc_groups[i].name, name) == 0)
+      return &pqc_groups[i];
+  return NULL;
+}
+
 const char *pqc_group_name(uint16_t id) {
   const struct pqc_group *g = pqc_group_lookup(id);
   return g ? g->name : (id ? "unknown" : "none");
@@ -702,6 +716,20 @@ static void assess_origin(const struct pqc_facts *f, struct pqc_report *rep) {
         "The origin server %s gets %s, so traffic between the CDN and it is not post-quantum", o->ip, o->group ? pqc_group_name(o->group) : "no TLSv1.3");
 }
 
+/* HTTP/3 runs TLS inside QUIC, often in a different library or configuration from TLS over TCP. */
+static void assess_quic(const struct pqc_facts *f, struct pqc_report *rep) {
+  if (!f->quic_tested)
+    return;
+  const struct pqc_group *g = pqc_group_by_name(f->quic_group);
+  if (!f->quic_answered)
+    add(rep, "quic-pq-key-exchange", PQC_INFO, NULL, NULL, "No QUIC (HTTP/3) handshake completed on this UDP port, so only TLS over TCP was tested");
+  else if (g != NULL && pqc_group_is_standard_pq(g->id))
+    add(rep, "quic-pq-key-exchange", PQC_PASS, NULL, NULL, "HTTP/3 (QUIC) negotiates post-quantum key exchange (%s)", g->name);
+  else
+    add(rep, "quic-pq-key-exchange", PQC_FAIL, "Enable X25519MLKEM768 for QUIC too: it is often a separate library or setting from TLS over TCP.", SRC_NSA2,
+        "HTTP/3 (QUIC) negotiates %s, so browsers that use HTTP/3 get classical key exchange", f->quic_group[0] ? f->quic_group : "an unknown group");
+}
+
 static void assess_ncsc(const struct pqc_facts *f, struct pqc_report *rep) {
   if (!f->tls13)
     miss(&rep->ncsc, "TLSv1.3");
@@ -1026,6 +1054,7 @@ void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
   assess_lifetime(f, rep);
   assess_share_checks(f, rep);
   assess_origin(f, rep);
+  assess_quic(f, rep);
   assess_ncsc(f, rep);
   assess_eu(f, rep);
   assess_asd(f, &rep->asd2030);
@@ -1122,6 +1151,7 @@ static const struct {
   {"ssh-pq-key-exchange", "No standard post-quantum SSH key exchange"},
   {"ssh-software", "OpenSSH too old for ML-KEM"},
   {"ssh-weak-host-key", "SSH host keys with SHA-1 or DSA"},
+  {"quic-pq-key-exchange", "HTTP/3 (QUIC) key exchange is not post-quantum"},
   {"ssh-pq-kex-unproven", "SSH post-quantum key exchange offered, but no exchange completes"},
   {"ssh-weak-key-exchange", "SSH key exchange with SHA-1 or a small group"},
   {"ike-no-proposal", "IKEv2 responder accepted no proposal"},

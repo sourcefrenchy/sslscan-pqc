@@ -178,10 +178,11 @@ check: sslscan
 	$(CC) -std=gnu11 ${WARNINGS} -g -fsanitize=address,undefined -o tests/test_export export.c json.c pqc.c tests/test_export.c
 	./tests/test_export
 	python3 tests/test_json_scan.py
+	-$(CC) -o tests/quic_server ${LDFLAGS} ${CFLAGS} ${CPPFLAGS} tests/quic_server.c ${LIBS} # Needs OpenSSL 3.5's QUIC server; the test is skipped without it.
 	./tests/test_pqc_scan.sh
 
 clean:
-	rm -f sslscan tests/test_pqc tests/test_json tests/test_export
+	rm -f sslscan tests/test_pqc tests/test_json tests/test_export tests/quic_server
 
 realclean: clean
 	if [ -d openssl ]; then ( rm -rf openssl ); fi;

@@ -109,6 +109,9 @@
 #include <openssl/rand.h>
 #include <openssl/core_names.h>
 #include <openssl/param_build.h>
+#ifndef OPENSSL_NO_QUIC
+#include <openssl/quic.h>
+#endif
 #include <time.h>
 #ifdef __linux__
     #include <arpa/inet.h>
@@ -4467,6 +4470,8 @@ int main(int argc, char *argv[])
             options->ssh = options->ssh_all = true;
 
         // Assess IKEv2 key exchange instead of TLS
+        else if (strcmp("--quic", argv[argLoop]) == 0)
+            options->quic = true;
         else if (strcmp("--ike", argv[argLoop]) == 0)
             options->ike = options->ike_all = true;
 
@@ -4661,6 +4666,11 @@ int main(int argc, char *argv[])
         printf_error("--origin compares one TLS host with its origin server, so it needs --pqc and a single host.");
         exit(1);
     }
+    if (mode != mode_help && mode != mode_version && options->quic && (!options->pqc || options->ssh || options->ike))
+    {
+        printf_error("--quic adds an HTTP/3 test to --pqc, so it needs --pqc (and not --ssh or --ike).");
+        exit(1);
+    }
     if (mode != mode_help && mode != mode_version && options->policy != NULL && !options->pqc)
     {
         printf_error("--policy sets the deadlines that --pqc checks, so it needs --pqc.");
@@ -4830,6 +4840,7 @@ int main(int argc, char *argv[])
             printf("  %s--ike%s                Assess IKEv2 (IPsec VPN) post-quantum key exchange instead of TLS\n", COL_GREEN, RESET);
             printf("                       (UDP port 500). In a --targets file, ike://host[:port] does this for one line\n");
             printf("  %s--policy=<id>%s        Whose deadlines --pqc reports: %s (default: nist)\n", COL_GREEN, RESET, pqc_policy_ids());
+            printf("  %s--quic%s               With --pqc, also test the key exchange of HTTP/3 (QUIC) on the same UDP port\n", COL_GREEN, RESET);
             printf("  %s--origin=<address>%s   With --pqc, also test the origin server behind a CDN, using the same SNI name\n", COL_GREEN, RESET);
             printf("  %s--fail-on=<list>%s     Exit with code 3 if a host meets any of these conditions:\n", COL_GREEN, RESET);
             printf("                       unreachable, and with --pqc: not-ready, action-required,\n");
@@ -7863,6 +7874,71 @@ static void pqcCheckShares(struct sslCheckOptions *options, bs *ciphers, struct 
 }
 
 /* Makes a browser's offer to the origin server of --origin, with the same SNI name, to see what a CDN can get from it. */
+/* HTTP/3 (RFC 9114) runs TLS inside QUIC (RFC 9001), over UDP.  Makes a browser-like offer and records the group of a
+   completed handshake: QUIC's keys come from the shared secret, so completing it proves the key exchange. */
+static void pqcCheckQuic(struct sslCheckOptions *options, struct pqc_facts *facts) {
+#ifdef OPENSSL_NO_QUIC
+  (void)options;
+  (void)facts;
+  printf_error("This build of OpenSSL has no QUIC, so --quic can't be tested.");
+#else
+  SSL_CTX *ctx = SSL_CTX_new(OSSL_QUIC_client_method());
+  SSL *ssl = NULL;
+  BIO_ADDR *peer = BIO_ADDR_new();
+  int fd = -1;
+
+  facts->quic_tested = 1;
+  if (ctx == NULL || peer == NULL || !SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768:X25519:P-256:P-384"))
+    goto done;
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL); /* Only the key exchange is tested; certificates come from TCP. */
+  if (options->h_addrtype == AF_INET) {
+    fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&options->serverAddress, sizeof(options->serverAddress)) != 0 ||
+        !BIO_ADDR_rawmake(peer, AF_INET, &options->serverAddress.sin_addr, sizeof(options->serverAddress.sin_addr), options->serverAddress.sin_port))
+      goto done;
+  } else {
+    fd = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&options->serverAddress6, sizeof(options->serverAddress6)) != 0 ||
+        !BIO_ADDR_rawmake(peer, AF_INET6, &options->serverAddress6.sin6_addr, sizeof(options->serverAddress6.sin6_addr), options->serverAddress6.sin6_port))
+      goto done;
+  }
+  if ((ssl = SSL_new(ctx)) == NULL || !SSL_set_fd(ssl, fd) || !SSL_set1_initial_peer_addr(ssl, peer) ||
+      SSL_set_alpn_protos(ssl, (const unsigned char *)"\x02h3", 3) != 0 || !SSL_set_blocking_mode(ssl, 0))
+    goto done;
+  SSL_set_tlsext_host_name(ssl, options->sniname);
+
+  const time_t deadline = time(NULL) + 6;
+  int status = 0;
+  while ((status = SSL_connect(ssl)) != 1 && time(NULL) < deadline) {
+    int error = SSL_get_error(ssl, status);
+    if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE)
+      break;
+    struct timeval wait = {0, 100000}, next;
+    int infinite = 1;
+    if (SSL_get_event_timeout(ssl, &next, &infinite) && !infinite && (next.tv_sec < wait.tv_sec || (next.tv_sec == wait.tv_sec && next.tv_usec < wait.tv_usec)))
+      wait = next;
+    fd_set readable;
+    FD_ZERO(&readable);
+    FD_SET(fd, &readable);
+    select(fd + 1, &readable, NULL, NULL, &wait);
+  }
+  if (status == 1) {
+    const char *name = SSL_get0_group_name(ssl);
+    facts->quic_answered = 1;
+    pqcCopyPrintable(facts->quic_group, sizeof(facts->quic_group), name ? name : "");
+    SSL_shutdown(ssl); /* Non-blocking: starts the close, doesn't wait for it. */
+  }
+
+ done:
+  SSL_free(ssl);
+  if (fd >= 0)
+    CLOSE(fd);
+  BIO_ADDR_free(peer);
+  SSL_CTX_free(ctx);
+  ERR_clear_error();
+#endif
+}
+
 static void pqcCheckOrigin(struct sslCheckOptions *options, const struct pqc_hello *browser, struct pqc_facts *facts) {
   struct addrinfo hints = {0}, *found = NULL;
   const struct sockaddr_in saved4 = options->serverAddress;
@@ -8109,6 +8185,16 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
     json_add_string(origin, "group", o->group ? pqc_group_name(o->group) : NULL);
   }
 
+  if (facts->quic_tested) {
+    const struct pqc_group *g = pqc_group_by_name(facts->quic_group);
+    int pq = g != NULL && pqc_group_is_standard_pq(g->id);
+    printf("What a browser gets over HTTP/3 (QUIC):\n  %s%s%s\n", pq ? COL_GREEN : COL_YELLOW, facts->quic_answered ? facts->quic_group : "no QUIC handshake", RESET);
+    printf_xml("   <pqc-quic answered=\"%d\" group=\"%s\" />\n", facts->quic_answered, facts->quic_group);
+    struct json *quic = json_add_object(pqc, "quic");
+    json_add_bool(quic, "answered", facts->quic_answered);
+    json_add_string(quic, "group", facts->quic_answered ? facts->quic_group : NULL);
+  }
+
   for (int c = 0; c < facts->n_chains; c++) {
     const struct pqc_chain *chain = &facts->chains[c];
     printf("Certificate chain (%s%s%s%s):\n", chain->label, chain->trusted ? "" : "; not trusted by the local store, shown as served",
@@ -8281,6 +8367,8 @@ int testPQC(struct sslCheckOptions *options) {
   pqcCheckAddresses(options, &browser, browser_answered, facts);
   if (options->origin[0])
     pqcCheckOrigin(options, &browser, facts);
+  if (options->quic)
+    pqcCheckQuic(options, facts);
   facts->policy = options->policy;
   if (!options->rdp && !options->starttls_ftp && !options->starttls_imap && !options->starttls_irc && !options->starttls_ldap && !options->starttls_pop3 &&
       !options->starttls_smtp && !options->starttls_mysql && !options->starttls_xmpp && !options->starttls_psql)

@@ -168,6 +168,9 @@ struct pqc_facts {
   int n_unproven;         /* Post-quantum groups chosen in a ServerHello, but with which no handshake completes. */
   uint16_t unproven[PQC_MAX_GROUPS];
   int origin_tested;      /* --origin was given. */
+  int quic_tested;        /* --quic was given. */
+  int quic_answered;      /* A QUIC handshake completed. */
+  char quic_group[32];    /* The group it used, as OpenSSL names it. */
   struct pqc_address origin; /* What a browser gets from the origin server. */
   const struct pqc_policy *policy; /* NULL for the default. */
   time_t now;
@@ -285,6 +288,7 @@ struct pqc_gate {
 
 const struct pqc_group *pqc_group_lookup(uint16_t id);
 const char *pqc_group_name(uint16_t id);
+const struct pqc_group *pqc_group_by_name(const char *name);
 int pqc_composite_mldsa(const char *oid, char *name, size_t len);
 int pqc_group_is_standard_pq(uint16_t id);
 int pqc_parse_server_hello(const unsigned char *record, size_t len, struct pqc_server_hello *out);

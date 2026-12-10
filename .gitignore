@@ -30,3 +30,4 @@ tests/test_pqc
 tests/test_json
 tests/test_export
 tests/*.dSYM/
+tests/quic_server

@@ -500,6 +500,32 @@ kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA
 expect 'name="X25519MLKEM768" kind="unproven"' 'id="pq-group-unproven" severity="fail"'
 refuse 'id="pq-key-exchange" severity="pass"' 'verdict="key-exchange-ready"' 'verdict="post-quantum"'
 
+# HTTP/3: a QUIC server on the same port number, over UDP.
+if [ -x tests/quic_server ]; then
+  for case in "X25519MLKEM768:X25519 pass" "X25519:P-256 fail" "none info"; do
+    set -- $case
+    NAME="--quic, QUIC groups $1"
+    PORT=$((PORT + 1))
+    $OPENSSL s_server -accept "$PORT" -quiet $(chain p384) >/dev/null 2>&1 & SERVER=$!
+    for _ in $(seq 50); do $OPENSSL s_client -connect "localhost:$PORT" </dev/null 2>&1 | grep -q '^CONNECTED' && break; sleep 0.1; done
+    if [ "$1" != none ]; then
+      tests/quic_server "$PORT" "$DIR/p384.crt" "$DIR/p384.key" "$1" 2>"$DIR/quic.log" & EXTRA=$!
+      for _ in $(seq 50); do $OPENSSL s_client -quic -alpn h3 -connect "127.0.0.1:$PORT" </dev/null 2>&1 | grep -q '^SSL handshake has read' && break; sleep 0.1; done
+    fi
+    run "$DIR/p384-root.crt" --quic --sni-name=localhost "127.0.0.1:$PORT"
+    kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+    case $2 in
+      pass) expect '<pqc-quic answered="1" group="X25519MLKEM768" />' 'id="quic-pq-key-exchange" severity="pass"' 'verdict="key-exchange-ready"' ;;
+      fail) expect '<pqc-quic answered="1" group="x25519" />' 'id="quic-pq-key-exchange" severity="fail"' 'verdict="action-required"' ;;
+      info) expect '<pqc-quic answered="0" group="" />' 'id="quic-pq-key-exchange" severity="info"' 'verdict="key-exchange-ready"' ;;
+    esac
+  done
+else
+  echo "test_pqc_scan: no tests/quic_server (it needs OpenSSL 3.5 or later), skipping the QUIC tests"
+fi
+NAME="--quic needs --pqc"
+"$SSLSCAN" --quic localhost >"$DIR/out.txt" 2>&1; [ $? -eq 1 ] || { echo "FAILED $NAME"; failures=$((failures + 1)); }
+
 # IKEv2 responders (UDP).
 for mode in pq classical cookie none garbage partial; do
   NAME="IKEv2 $mode"

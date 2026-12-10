@@ -175,6 +175,7 @@ struct sslCheckOptions
     int ssh;                 /* Assess an SSH server instead of TLS. */
     int ssh_all;             /* --ssh was given, so every target is SSH. */
     int ike;                 /* Assess an IKEv2 responder (UDP) instead of TLS. */
+    int quic;                /* --quic: with --pqc, also test HTTP/3 (QUIC) on the same UDP port. */
     int ike_all;             /* --ike was given, so every target is IKEv2. */
     char origin[256];        /* --origin: the server behind a CDN, or empty. */
     const struct pqc_policy *policy; /* --policy, or NULL for the default. */
