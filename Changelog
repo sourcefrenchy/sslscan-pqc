@@ -1,6 +1,18 @@
 Changelog
 =========
 
+Version: 2.2.4-pqc2
+Date   : 10/12/2026
+Author : jmamblat <jmamblat@icloud.com>
+Changes: The following are a list of changes
+		 > Check that malformed X25519MLKEM768 key shares are rejected, as RFC 10024 requires (--pqc)
+		 > Add --policy=<id> to report the deadlines of NIST IR 8547, EO 14412, CNSA 2.0, NCSC, the EU, ASD or Chrome (--pqc)
+		 > Add the overdue condition to --fail-on
+		 > Add --origin=<address> to compare a CDN with the origin server behind it (--pqc)
+		 > Check certificate lifetimes against the CA/Browser Forum's 200, 100 and 47-day limits (--pqc)
+		 > Add --ike, and ike:// lines in --targets files, to assess ML-KEM in IKEv2 (IPsec VPNs), with CBOM and SARIF output
+		 > Use random bytes from OpenSSL for the ClientHello random and session ID of hand-made handshakes
+
 Version: 2.2.4-pqc1
 Date   : 08/12/2026
 Author : jmamblat <jmamblat@icloud.com>

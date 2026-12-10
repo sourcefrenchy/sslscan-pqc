@@ -74,6 +74,7 @@ struct pqc_cert {
   int usage_ok;           /* Key usage, basic constraints and key IDs follow the CNSA certificate profiles. */
   int eku_ok;             /* Has an extended key usage, and not anyExtendedKeyUsage. */
   int has_revocation;     /* Has a CRL distribution point or an OCSP responder. */
+  time_t not_before;      /* 0 if unknown. */
   time_t not_after;       /* 0 if unknown. */
 };
 
@@ -111,6 +112,36 @@ struct pqc_software {
   int openssl_major, openssl_minor; /* From the Server header; 0 if not given. */
 };
 
+/* Deliberately malformed X25519MLKEM768 key shares.  RFC 10024 has servers check the ML-KEM public key and the
+   length of the share and abort the handshake; RFC 8446 has them abort on an all-zero X25519 shared secret. */
+enum pqc_share_case { PQC_SHARE_BAD_MLKEM, PQC_SHARE_SHORT, PQC_SHARE_ZERO_X25519, PQC_SHARE_CASES };
+enum pqc_share_reply {
+  PQC_SHARE_UNTESTED,
+  PQC_SHARE_ALERT,    /* Refused with an alert. */
+  PQC_SHARE_CLOSED,   /* Refused by closing the connection. */
+  PQC_SHARE_RETRY,    /* A HelloRetryRequest: the share was treated as missing. */
+  PQC_SHARE_ACCEPTED, /* A ServerHello: the share was used. */
+  PQC_SHARE_SILENT,   /* No answer before the timeout. */
+};
+struct pqc_share_check {
+  enum pqc_share_reply reply;
+  int alert;              /* The TLS alert description for PQC_SHARE_ALERT, otherwise -1. */
+};
+
+/* A deadline: a guidance profile that has to be met by a date. */
+struct pqc_policy_rule {
+  const char *profile;    /* A profile id, such as "cnsa-2.0". */
+  const char *when;       /* For display, such as "by 31 December 2030". */
+  time_t overdue_at;      /* The first moment the rule is missed. */
+};
+
+/* The rulebook that --policy selects: whose deadlines the server is held to. */
+#define PQC_POLICY_RULES 2
+struct pqc_policy {
+  const char *id, *name, *source;
+  struct pqc_policy_rule rules[PQC_POLICY_RULES]; /* Unused ones have a NULL profile. */
+};
+
 struct pqc_facts {
   int ssl_legacy;         /* SSLv2 or SSLv3. */
   int tls10, tls11, tls12, tls13;
@@ -133,6 +164,10 @@ struct pqc_facts {
   int browser_chain_lost; /* The chain that browsers get could not be read, so chains[0] is another one. */
   int n_chains;           /* Otherwise chains[0] is what a browser gets, when there is one. */
   struct pqc_chain chains[PQC_MAX_CHAINS];
+  struct pqc_share_check share_checks[PQC_SHARE_CASES];
+  int origin_tested;      /* --origin was given. */
+  struct pqc_address origin; /* What a browser gets from the origin server. */
+  const struct pqc_policy *policy; /* NULL for the default. */
   time_t now;
 };
 
@@ -172,6 +207,8 @@ struct pqc_report {
   struct pqc_profile nist_sig;   /* NIST-approved post-quantum signatures (FIPS 204 and 205). */
   struct pqc_profile cnsa1;      /* CNSA 1.0: NSA's interim classical baseline. */
   struct pqc_profile cnsa2;      /* CNSA 2.0: National Security Systems target. */
+  const struct pqc_policy *policy; /* The policy that was applied. */
+  long policy_days[PQC_POLICY_RULES]; /* Days until each rule is due; negative once overdue. */
   enum pqc_verdict verdict;
 };
 
@@ -181,6 +218,7 @@ struct pqc_server_hello {
   int is_hrr;
   uint16_t cipher;
   uint16_t group; /* 0 if there was no key_share extension. */
+  int alert;      /* The description of an alert sent instead, or -1. */
 };
 
 /* What an SSH server sent before key exchange: its identification and the lists in its KEXINIT. */
@@ -195,12 +233,36 @@ struct pqc_ssh {
   char macs[PQC_SSH_MAX_PACKET];    /* Server to client. */
 };
 
+/* IKEv2 (RFC 7296).  Transform IDs are from the IANA IKEv2 registry (November 2026). */
+#define IKE_ADDKE_MAX 7         /* ADDKE1 to ADDKE7, RFC 9370. */
+#define IKE_KE_MLKEM512 35      /* draft-ietf-ipsecme-ikev2-mlkem */
+#define IKE_KE_MLKEM768 36
+#define IKE_KE_MLKEM1024 37
+#define IKE_NOTIFY_NO_PROPOSAL_CHOSEN 14
+#define IKE_NOTIFY_INVALID_KE_PAYLOAD 17
+#define IKE_NOTIFY_COOKIE 16390
+#define IKE_NOTIFY_INTERMEDIATE_EXCHANGE_SUPPORTED 16438 /* RFC 9242 */
+#define IKE_COOKIE_MAX 64
+
+/* What an IKE_SA_INIT response holds. */
+struct pqc_ike_reply {
+  int has_sa;             /* The responder chose a proposal. */
+  uint16_t encr, encr_bits, prf, integ, ke;
+  uint16_t addke[IKE_ADDKE_MAX]; /* 0 (NONE) if not chosen. */
+  int error;              /* The first error notification (types below 16384), or 0. */
+  uint16_t invalid_ke_group; /* The group an INVALID_KE_PAYLOAD asks for. */
+  unsigned char cookie[IKE_COOKIE_MAX];
+  size_t cookie_len;      /* 0 if there was no COOKIE. */
+  int intermediate;       /* INTERMEDIATE_EXCHANGE_SUPPORTED, needed for additional key exchanges. */
+};
+
 /* Conditions for --fail-on.  The ids point into static tables. */
 #define PQC_GATE_MAX 32
 struct pqc_gate {
   unsigned verdicts;      /* Bit (1 << verdict) set for each verdict that fails. */
   int unreachable;        /* Fail when a host can't be scanned. */
   int min_severity;       /* Fail on a finding at least this severe, or -1. */
+  int overdue;            /* Fail when a deadline of the --policy has passed. */
   int n_profiles, n_findings;
   const char *profiles[PQC_GATE_MAX];
   const char *findings[PQC_GATE_MAX];
@@ -223,6 +285,17 @@ const char *pqc_ssh_kex_kind_id(const char *name);
 const char *pqc_ssh_host_key_kind_id(const char *name);
 int pqc_finding_id_known(const char *id);
 const char *pqc_finding_title(const char *id);
+const struct pqc_policy *pqc_policy_lookup(const char *id);
+const struct pqc_policy *pqc_policy_default(void);
+const char *pqc_policy_ids(void);
+int pqc_profile_count(void);
+const char *pqc_profile_id(int i);
+const char *pqc_profile_name(int i);
+const struct pqc_profile *pqc_profile_result(const struct pqc_report *report, int i);
+const char *pqc_tls_alert_name(int alert);
+int pqc_ike_parse_response(const unsigned char *msg, size_t len, const unsigned char spi[8], struct pqc_ike_reply *out);
+void pqc_ike_assess(const struct pqc_ike_reply *ike, struct pqc_report *report);
+const char *pqc_ike_transform_name(int type, uint16_t id);
 int pqc_gate_parse(const char *spec, struct pqc_gate *gate, char *err, size_t len);
 int pqc_gate_needs_pqc(const struct pqc_gate *gate);
 int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *report, char *why, size_t len);

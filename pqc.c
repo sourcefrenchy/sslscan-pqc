@@ -21,6 +21,14 @@
 #define SRC_RFC "RFC 10024"
 #define SRC_SP52 "NIST SP 800-52r2"
 #define SRC_MOZILLA "Mozilla, 3 Dec 2026"
+#define SRC_CABF "CA/Browser Forum ballot SC-081"
+#define SRC_IKE "draft-ietf-ipsecme-ikev2-mlkem; RFC 9370"
+
+#define DAY 86400
+/* When public CAs may issue certificates valid for at most 200, 100 and 47 days (ballot SC-081). */
+#define CABF_200_DAYS ((time_t)1773532800) /* 2026-03-15 */
+#define CABF_100_DAYS ((time_t)1805068800) /* 2027-03-15 */
+#define CABF_47_DAYS ((time_t)1868227200)  /* 2029-03-15 */
 
 static const struct pqc_group pqc_groups[] = {
   {GROUP_SECP256R1, "secp256r1", PQC_GROUP_CLASSICAL},
@@ -394,7 +402,7 @@ static void assess_reachability(const struct pqc_facts *f, struct pqc_report *re
 static void assess_software(const struct pqc_facts *f, struct pqc_report *rep, int has_pq_kex) {
   const struct pqc_software *s = &f->software;
   if (s->platform)
-    add(rep, "platform", PQC_INFO, "TLS settings for visitors are changed there, not on your own server. Scan the server behind it separately.", NULL,
+    add(rep, "platform", PQC_INFO, "TLS settings for visitors are changed there, not on your own server. Scan the server behind it too, with --origin=<its address>.", NULL,
         "%s answers for this name", s->platform);
   else if (!has_pq_kex && s->openssl_major && (s->openssl_major < 3 || (s->openssl_major == 3 && s->openssl_minor < 5)))
     add(rep, "old-openssl", PQC_INFO, "Upgrade to OpenSSL 3.5 or later first. Older versions reject a group list that names X25519MLKEM768.", NULL,
@@ -603,6 +611,85 @@ static void assess_certificates(const struct pqc_facts *f, struct pqc_report *re
         "The server key is post-quantum (%s), but its chain still relies on classical signatures", f->chains[pq].certs[0].key_name);
 }
 
+
+/* Whether the server rejects malformed X25519MLKEM768 key shares instead of using them. */
+static void assess_share_checks(const struct pqc_facts *f, struct pqc_report *rep) {
+  static const char *const cases[PQC_SHARE_CASES] = {"an invalid ML-KEM public key", "one byte missing", "an all-zero X25519 key"};
+  char accepted[160] = "", retried[160] = "";
+  int tested = 0, rejected = 0, wrong_alert = -1;
+
+  for (int i = 0; i < PQC_SHARE_CASES; i++) {
+    const struct pqc_share_check *c = &f->share_checks[i];
+    char *list = c->reply == PQC_SHARE_ACCEPTED ? accepted : c->reply == PQC_SHARE_RETRY ? retried : NULL;
+    if (c->reply == PQC_SHARE_UNTESTED || c->reply == PQC_SHARE_SILENT)
+      continue;
+    tested++;
+    if (list != NULL) {
+      size_t len = strlen(list);
+      snprintf(list + len, 160 - len, "%s%s", len ? ", " : "", cases[i]);
+    } else
+      rejected++;
+    /* RFC 10024 names the alert for a public key that fails the FIPS 203 check. */
+    if (i == PQC_SHARE_BAD_MLKEM && c->reply == PQC_SHARE_ALERT && c->alert != 47)
+      wrong_alert = c->alert;
+  }
+  if (tested == 0)
+    return;
+
+  if (accepted[0])
+    add(rep, "hybrid-share-validation", PQC_FAIL, "Update the TLS library. A server must check both halves of a hybrid key share and abort the handshake when either is invalid.", SRC_RFC "; RFC 8446, section 7.4.2",
+        "The server accepted a malformed X25519MLKEM768 key share and answered with a ServerHello (%s)", accepted);
+  else if (retried[0])
+    add(rep, "hybrid-share-validation", PQC_INFO, "Optional: a malformed key share should end the handshake with illegal_parameter. Clients abort on this retry, so it is not exploitable.", SRC_RFC,
+        "The server treats a malformed X25519MLKEM768 key share (%s) as missing and asks for another", retried);
+  else if (wrong_alert >= 0)
+    add(rep, "hybrid-share-validation", PQC_INFO, "Optional: RFC 10024 asks for the illegal_parameter alert here, which helps clients and monitoring tell the cause.", SRC_RFC,
+        "Malformed X25519MLKEM768 key shares are rejected, but an invalid ML-KEM key gets the %s alert", pqc_tls_alert_name(wrong_alert));
+  else if (rejected == tested)
+    add(rep, "hybrid-share-validation", PQC_PASS, NULL, NULL, "Malformed X25519MLKEM768 key shares are rejected (%d of %d cases could be tested)", tested, PQC_SHARE_CASES);
+}
+
+/* The longest validity a public CA may give a certificate issued at 'when'. */
+static int cabf_max_days(time_t when) {
+  return when >= CABF_47_DAYS ? 47 : when >= CABF_100_DAYS ? 100 : when >= CABF_200_DAYS ? 200 : 398;
+}
+
+/* Short-lived certificates are how a site will switch to post-quantum ones: renewal has to be automated first. */
+static void assess_lifetime(const struct pqc_facts *f, struct pqc_report *rep) {
+  if (f->n_chains == 0 || !f->chains[0].trusted)
+    return; /* The CA/Browser Forum's limits are for public CAs. */
+  const struct pqc_cert *leaf = &f->chains[0].certs[0];
+  if (leaf->not_before == 0 || leaf->not_after <= leaf->not_before)
+    return;
+  /* The validity period counts both ends: notAfter - notBefore + 1 second. */
+  long days = (long)((leaf->not_after - leaf->not_before + DAY) / DAY);
+  int allowed = cabf_max_days(leaf->not_before), next = cabf_max_days(f->now);
+
+  if (days > allowed)
+    add(rep, "certificate-lifetime", PQC_WARN, "If a public CA issued it, browsers may refuse it: replace it, and automate renewal (ACME).", SRC_CABF,
+        "The certificate is valid for %ld days, longer than the %d days a public CA could issue when it was made. Fine for a private CA", days, allowed);
+  else if (days > 47)
+    add(rep, "certificate-lifetime", PQC_INFO, "Automate renewal (ACME) now. The same automation is how you will switch to post-quantum certificates.", SRC_CABF "; NSA PP-26-4956, action 4",
+        "The certificate is valid for %ld days. Public CAs issue at most %d days now, 100 from 15 March 2027 and 47 from 15 March 2029", days, next);
+  else
+    add(rep, "certificate-lifetime", PQC_PASS, NULL, NULL, "The certificate is valid for %ld days, within the 47-day limit that public CAs reach in March 2029", days);
+}
+
+/* A CDN can give visitors post-quantum key exchange while its own connection to the origin stays classical. */
+static void assess_origin(const struct pqc_facts *f, struct pqc_report *rep) {
+  const struct pqc_address *o = &f->origin;
+  if (!f->origin_tested)
+    return;
+  if (!o->answered)
+    add(rep, "origin-pq-key-exchange", PQC_INFO, "The origin may only accept connections from the CDN. Scan it from an address it allows.", NULL,
+        "The origin server %s did not complete a TLS handshake with sslscan", o->ip);
+  else if (pqc_group_is_standard_pq(o->group))
+    add(rep, "origin-pq-key-exchange", PQC_PASS, NULL, NULL, "The origin server %s also negotiates post-quantum key exchange (%s)", o->ip, pqc_group_name(o->group));
+  else
+    add(rep, "origin-pq-key-exchange", PQC_FAIL, "Enable X25519MLKEM768 on the origin server too, and check that the CDN uses it towards the origin.", SRC_NSA2,
+        "The origin server %s gets %s, so traffic between the CDN and it is not post-quantum", o->ip, o->group ? pqc_group_name(o->group) : "no TLSv1.3");
+}
+
 static void assess_ncsc(const struct pqc_facts *f, struct pqc_report *rep) {
   if (!f->tls13)
     miss(&rep->ncsc, "TLSv1.3");
@@ -796,6 +883,121 @@ static void assess_cnsa2(const struct pqc_facts *f, struct pqc_profile *p) {
     session_seen(p, &f->cnsa1_tls12);
 }
 
+/* The guidance profiles, in the order they are printed. */
+static const struct {
+  const char *id, *name;
+  size_t offset;
+} profile_ids[] = {
+  {"ncsc-pq-tls13", "NCSC post-quantum TLS key exchange", offsetof(struct pqc_report, ncsc)},
+  {"eu-acm-3.0", "EU, BSI and ANSSI hybrid key exchange", offsetof(struct pqc_report, eu_kex)},
+  {"asd-ism-2030", "Australia's ISM after 2030", offsetof(struct pqc_report, asd2030)},
+  {"nist-key-establishment", "NIST post-quantum key exchange (FIPS 203)", offsetof(struct pqc_report, nist_kex)},
+  {"nist-signatures", "NIST post-quantum signatures (FIPS 204/205)", offsetof(struct pqc_report, nist_sig)},
+  {"chrome-2027-03-15", "Chrome from 15 March 2027 (no P-256 CA)", offsetof(struct pqc_report, chrome2027)},
+  {"cnsa-1.0", "NSA CNSA 1.0 (interim, classical)", offsetof(struct pqc_report, cnsa1)},
+  {"cnsa-2.0", "NSA CNSA 2.0 (National Security Systems)", offsetof(struct pqc_report, cnsa2)},
+};
+
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+int pqc_profile_count(void) {
+  return (int)COUNT(profile_ids);
+}
+
+const char *pqc_profile_id(int i) {
+  return i >= 0 && i < pqc_profile_count() ? profile_ids[i].id : NULL;
+}
+
+const char *pqc_profile_name(int i) {
+  return i >= 0 && i < pqc_profile_count() ? profile_ids[i].name : NULL;
+}
+
+const struct pqc_profile *pqc_profile_result(const struct pqc_report *rep, int i) {
+  return i >= 0 && i < pqc_profile_count() ? (const struct pqc_profile *)((const char *)rep + profile_ids[i].offset) : NULL;
+}
+
+static int profile_index(const char *id) {
+  for (int i = 0; i < pqc_profile_count(); i++)
+    if (strcmp(id, profile_ids[i].id) == 0)
+      return i;
+  return -1;
+}
+
+/* Deadlines, by rulebook.  The first is the default: NIST's applies everywhere and matches what clients can use today. */
+static const struct pqc_policy policies[] = {
+  {"nist", "NIST IR 8547", "NIST IR 8547",
+   {{"nist-key-establishment", "by the end of 2035", (time_t)2082758400}, {"nist-signatures", "by the end of 2035", (time_t)2082758400}}},
+  {"us-federal", "US federal systems (EO 14412)", "Executive Order 14412",
+   {{"nist-key-establishment", "by 31 December 2030", (time_t)1924992000}, {"nist-signatures", "by 31 December 2031", (time_t)1956528000}}},
+  {"cnsa2", "NSA CNSA 2.0", SRC_FAQ,
+   {{"cnsa-2.0", "for new National Security Systems from 1 January 2027", (time_t)1798761600}, {NULL, NULL, 0}}},
+  {"uk-ncsc", "UK NCSC migration timeline", "NCSC, Timelines for migration to post-quantum cryptography",
+   {{"ncsc-pq-tls13", "by 2031 for the highest-priority systems", (time_t)1956528000}, {NULL, NULL, 0}}},
+  {"eu", "EU coordinated roadmap", "EU Coordinated Implementation Roadmap for the transition to PQC",
+   {{"eu-acm-3.0", "by the end of 2030 for high-risk systems", (time_t)1924992000}, {NULL, NULL, 0}}},
+  {"asd", "Australian ISM", "ASD ISM",
+   {{"asd-ism-2030", "by the end of 2030", (time_t)1924992000}, {NULL, NULL, 0}}},
+  {"chrome", "Chrome Root Program", SRC_CHROME,
+   {{"chrome-2027-03-15", "before 15 March 2027", PQC_CHROME_P256_DEADLINE}, {NULL, NULL, 0}}},
+};
+
+const struct pqc_policy *pqc_policy_lookup(const char *id) {
+  for (size_t i = 0; i < COUNT(policies); i++)
+    if (strcmp(id, policies[i].id) == 0)
+      return &policies[i];
+  return NULL;
+}
+
+const struct pqc_policy *pqc_policy_default(void) {
+  return &policies[0];
+}
+
+/* The policy ids, comma-separated, for help and error messages. */
+const char *pqc_policy_ids(void) {
+  static char ids[128];
+  if (ids[0] == '\0')
+    for (size_t i = 0; i < COUNT(policies); i++) {
+      size_t len = strlen(ids);
+      snprintf(ids + len, sizeof(ids) - len, "%s%s", i ? ", " : "", policies[i].id);
+    }
+  return ids;
+}
+
+/* How far the server is from the deadlines of the policy.  A missed deadline is a FAIL, one within a year a WARN. */
+static void assess_policy(const struct pqc_facts *f, struct pqc_report *rep) {
+  const struct pqc_policy *pol = f->policy ? f->policy : pqc_policy_default();
+  char met[256] = "";
+
+  rep->policy = pol;
+  for (int i = 0; i < PQC_POLICY_RULES && pol->rules[i].profile; i++) {
+    const struct pqc_policy_rule *r = &pol->rules[i];
+    int k = profile_index(r->profile);
+    const struct pqc_profile *p = pqc_profile_result(rep, k);
+    time_t left = r->overdue_at - f->now;
+    long days = (long)(left >= 0 ? (left + DAY - 1) / DAY : left / DAY);
+    rep->policy_days[i] = days;
+    if (p == NULL)
+      continue;
+    if (p->result == PQC_YES) {
+      size_t len = strlen(met);
+      snprintf(met + len, sizeof(met) - len, "%s%s", len ? "; " : "", profile_ids[k].name);
+    } else if (p->result == PQC_UNKNOWN)
+      add(rep, "policy-deadline", PQC_INFO, "Fix what made the result unknown, then scan again.", pol->source,
+          "%s deadline for '%s' (%s): whether it is met could not be checked", pol->name, profile_ids[k].name, r->when);
+    else if (days <= 0)
+      add(rep, "policy-deadline", PQC_FAIL, "Overdue. See what is missing under 'Meets published guidance'.", pol->source,
+          "%s deadline for '%s' (%s) has passed and it is not met (%ld days overdue)", pol->name, profile_ids[k].name, r->when, -days);
+    else
+      add(rep, "policy-deadline", days <= 365 ? PQC_WARN : PQC_INFO, "Plan the change. See what is missing under 'Meets published guidance'.", pol->source,
+          "%s deadline for '%s' (%s) is not met yet (%ld days left)", pol->name, profile_ids[k].name, r->when, days);
+  }
+  int unmet = 0;
+  for (int i = 0; i < rep->n_findings; i++)
+    unmet |= strcmp(rep->findings[i].id, "policy-deadline") == 0;
+  if (!unmet)
+    add(rep, "policy-deadline", PQC_PASS, NULL, NULL, "Every %s deadline is met (%s)", pol->name, met);
+}
+
 void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
   memset(rep, 0, sizeof(*rep));
   rep->ncsc.result = rep->eu_kex.result = rep->asd2030.result = rep->nist_kex.result = rep->nist_sig.result = rep->chrome2027.result = rep->cnsa1.result = rep->cnsa2.result = PQC_YES;
@@ -808,6 +1010,9 @@ void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
   assess_weak_algorithms(f, rep);
   assess_tls12(f, rep);
   assess_certificates(f, rep);
+  assess_lifetime(f, rep);
+  assess_share_checks(f, rep);
+  assess_origin(f, rep);
   assess_ncsc(f, rep);
   assess_eu(f, rep);
   assess_asd(f, &rep->asd2030);
@@ -818,6 +1023,9 @@ void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
   if (rep->cnsa2.result == PQC_YES && (f->tls12 || f->n_groups > 1))
     add(rep, "cnsa2-only", PQC_INFO, "Fine during the transition. NSA wants CNSA 2.0 only as products mature, and mandates its use by 31 December 2031.", SRC_FAQ,
         "CNSA 2.0 is preferred, but other algorithms are still accepted");
+
+  if (!is_inconclusive(f))
+    assess_policy(f, rep);
 
   /* A server with only post-quantum certificates deliberately does not speak to browsers. */
   int pq_only = f->n_chains > 0 && f->browser_group == 0;
@@ -863,6 +1071,10 @@ static const struct {
   const char *id, *title;
 } findings_known[] = {
   {"broken-ciphers", "Broken cipher suites accepted"},
+  {"certificate-lifetime", "Certificate lifetime and renewal"},
+  {"hybrid-share-validation", "Malformed hybrid key shares not rejected"},
+  {"origin-pq-key-exchange", "No post-quantum key exchange on the origin server"},
+  {"policy-deadline", "Policy deadline not met"},
   {"browser-offer-fails", "A browser's post-quantum offer fails"},
   {"certificate", "No certificate could be read"},
   {"chain-invalid", "Certificate chain does not verify"},
@@ -897,23 +1109,10 @@ static const struct {
   {"ssh-software", "OpenSSH too old for ML-KEM"},
   {"ssh-weak-host-key", "SSH host keys with SHA-1 or DSA"},
   {"ssh-weak-key-exchange", "SSH key exchange with SHA-1 or a small group"},
+  {"ike-no-proposal", "IKEv2 responder accepted no proposal"},
+  {"ike-pq-key-exchange", "No post-quantum IKEv2 key exchange"},
 };
 
-static const struct {
-  const char *id;
-  size_t offset;
-} profile_ids[] = {
-  {"ncsc-pq-tls13", offsetof(struct pqc_report, ncsc)},
-  {"eu-acm-3.0", offsetof(struct pqc_report, eu_kex)},
-  {"asd-ism-2030", offsetof(struct pqc_report, asd2030)},
-  {"nist-key-establishment", offsetof(struct pqc_report, nist_kex)},
-  {"nist-signatures", offsetof(struct pqc_report, nist_sig)},
-  {"chrome-2027-03-15", offsetof(struct pqc_report, chrome2027)},
-  {"cnsa-1.0", offsetof(struct pqc_report, cnsa1)},
-  {"cnsa-2.0", offsetof(struct pqc_report, cnsa2)},
-};
-
-#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
 /* A short title for a finding id, or NULL if there is no such finding. */
 const char *pqc_finding_title(const char *id) {
@@ -959,6 +1158,8 @@ int pqc_gate_parse(const char *spec, struct pqc_gate *gate, char *err, size_t le
       }
     if (!found && strcmp(word, "unreachable") == 0)
       found = gate->unreachable = 1;
+    if (!found && strcmp(word, "overdue") == 0)
+      found = gate->overdue = 1;
     if (!found && (strcmp(word, "fail") == 0 || strcmp(word, "warn") == 0)) {
       int sev = word[0] == 'f' ? PQC_FAIL : PQC_WARN;
       if (gate->min_severity < 0 || sev < gate->min_severity)
@@ -988,7 +1189,7 @@ int pqc_gate_parse(const char *spec, struct pqc_gate *gate, char *err, size_t le
 
 /* Whether any condition is about the post-quantum assessment, so that --pqc is needed. */
 int pqc_gate_needs_pqc(const struct pqc_gate *gate) {
-  return gate->verdicts != 0 || gate->min_severity >= 0 || gate->n_profiles > 0 || gate->n_findings > 0;
+  return gate->verdicts != 0 || gate->min_severity >= 0 || gate->n_profiles > 0 || gate->n_findings > 0 || gate->overdue;
 }
 
 /* Adds "<what><suffix>" to a comma-separated list. */
@@ -1020,6 +1221,8 @@ int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *rep, ch
     /* A listed id fails whenever it is reported as more than a pass: some, such as pq-authentication, are only INFO. */
     if ((listed && f->severity != PQC_PASS) || (gate->min_severity >= 0 && (int)f->severity >= gate->min_severity))
       append(why, len, f->id, "");
+    else if (gate->overdue && f->severity == PQC_FAIL && strcmp(f->id, "policy-deadline") == 0)
+      append(why, len, "overdue under ", rep->policy ? rep->policy->id : "the policy");
   }
   return why[0] != '\0';
 }
@@ -1191,4 +1394,233 @@ const char *pqc_ssh_kex_kind_id(const char *name) {
 const char *pqc_ssh_host_key_kind_id(const char *name) {
   static const char *const ids[] = {"classical", "weak", "", "", "", "pq", ""};
   return ids[ssh_host_key_kind(name)];
+}
+
+/* TLS alert descriptions (RFC 8446, section 6). */
+const char *pqc_tls_alert_name(int alert) {
+  switch (alert) {
+    case 10: return "unexpected_message";
+    case 20: return "bad_record_mac";
+    case 40: return "handshake_failure";
+    case 47: return "illegal_parameter";
+    case 50: return "decode_error";
+    case 51: return "decrypt_error";
+    case 70: return "protocol_version";
+    case 71: return "insufficient_security";
+    case 80: return "internal_error";
+    case 109: return "missing_extension";
+    case 110: return "unsupported_extension";
+  }
+  return "unknown";
+}
+
+/* IKEv2 transform names, by transform type (1 encryption, 2 PRF, 3 integrity, 4 and 6 to 12 key exchange). */
+const char *pqc_ike_transform_name(int type, uint16_t id) {
+  if (type == 1)
+    switch (id) {
+      case 2: return "DES";
+      case 3: return "3DES";
+      case 12: return "AES-CBC";
+      case 13: return "AES-CTR";
+      case 14: return "AES-CCM-8";
+      case 15: return "AES-CCM-12";
+      case 16: return "AES-CCM-16";
+      case 18: return "AES-GCM-8";
+      case 19: return "AES-GCM-12";
+      case 20: return "AES-GCM-16";
+      case 28: return "CHACHA20-POLY1305";
+    }
+  else if (type == 2)
+    switch (id) {
+      case 1: return "HMAC-MD5";
+      case 2: return "HMAC-SHA1";
+      case 4: return "AES128-XCBC";
+      case 5: return "HMAC-SHA2-256";
+      case 6: return "HMAC-SHA2-384";
+      case 7: return "HMAC-SHA2-512";
+      case 8: return "AES128-CMAC";
+    }
+  else if (type == 3)
+    switch (id) {
+      case 0: return "NONE";
+      case 1: return "HMAC-MD5-96";
+      case 2: return "HMAC-SHA1-96";
+      case 12: return "HMAC-SHA2-256-128";
+      case 13: return "HMAC-SHA2-384-192";
+      case 14: return "HMAC-SHA2-512-256";
+    }
+  else if (type == 4 || (type >= 6 && type <= 12))
+    switch (id) {
+      case 0: return "NONE";
+      case 1: return "MODP-768";
+      case 2: return "MODP-1024";
+      case 5: return "MODP-1536";
+      case 14: return "MODP-2048";
+      case 15: return "MODP-3072";
+      case 16: return "MODP-4096";
+      case 17: return "MODP-6144";
+      case 18: return "MODP-8192";
+      case 19: return "ECP-256";
+      case 20: return "ECP-384";
+      case 21: return "ECP-521";
+      case 31: return "Curve25519";
+      case 32: return "Curve448";
+      case IKE_KE_MLKEM512: return "ML-KEM-512";
+      case IKE_KE_MLKEM768: return "ML-KEM-768";
+      case IKE_KE_MLKEM1024: return "ML-KEM-1024";
+    }
+  return "unknown";
+}
+
+static unsigned get16(const unsigned char *p) {
+  return (unsigned)p[0] << 8 | p[1];
+}
+
+/* Reads the chosen proposal of an SA payload. */
+static int ike_parse_sa(const unsigned char *p, size_t len, struct pqc_ike_reply *out) {
+  /* Proposal: last (1), reserved (1), length (2), number (1), protocol (1), SPI size (1), transforms (1), SPI. */
+  if (len < 8 || get16(p + 2) < 8 || get16(p + 2) > len || p[5] != 1)
+    return 0;
+  size_t end = get16(p + 2), pos = 8 + (size_t)p[6];
+  int n = p[7];
+  if (pos > end)
+    return 0;
+  for (int i = 0; i < n; i++) {
+    /* Transform: last (1), reserved (1), length (2), type (1), reserved (1), id (2), attributes. */
+    if (pos + 8 > end)
+      return 0;
+    size_t t_len = get16(p + pos + 2);
+    if (t_len < 8 || pos + t_len > end)
+      return 0;
+    int type = p[pos + 4];
+    uint16_t id = (uint16_t)get16(p + pos + 6);
+    uint16_t bits = 0;
+    for (size_t a = pos + 8; a < pos + t_len;) {
+      if (a + 4 > pos + t_len)
+        return 0;
+      unsigned attr = get16(p + a);
+      if (attr & 0x8000) { /* Type/value. */
+        if ((attr & 0x7fff) == 14)
+          bits = (uint16_t)get16(p + a + 2);
+        a += 4;
+      } else
+        a += 4 + (size_t)get16(p + a + 2);
+    }
+    if (type == 1) {
+      out->encr = id;
+      out->encr_bits = bits;
+    } else if (type == 2)
+      out->prf = id;
+    else if (type == 3)
+      out->integ = id;
+    else if (type == 4)
+      out->ke = id;
+    else if (type >= 6 && type < 6 + IKE_ADDKE_MAX)
+      out->addke[type - 6] = id;
+    pos += t_len;
+  }
+  out->has_sa = 1;
+  return 1;
+}
+
+/* Parses an IKE_SA_INIT response to the request with initiator SPI 'spi'.  Returns 1 if it is one and well formed.  The input is untrusted. */
+static int ike_parse(const unsigned char *m, size_t len, const unsigned char spi[8], struct pqc_ike_reply *out);
+
+/* 'out' is only written when the whole message is well formed, so a bad datagram never leaves a half-read reply. */
+int pqc_ike_parse_response(const unsigned char *m, size_t len, const unsigned char spi[8], struct pqc_ike_reply *out) {
+  struct pqc_ike_reply reply;
+  if (!ike_parse(m, len, spi, &reply))
+    return 0;
+  *out = reply;
+  return 1;
+}
+
+static int ike_parse(const unsigned char *m, size_t len, const unsigned char spi[8], struct pqc_ike_reply *out) {
+  memset(out, 0, sizeof(*out));
+  /* Header: SPIs (16), next payload (1), version (1), exchange (1), flags (1), message ID (4), length (4). */
+  if (m == NULL || len < 28 || memcmp(m, spi, 8) != 0 || (m[17] >> 4) != 2 || m[18] != 34 || !(m[19] & 0x20) ||
+      m[20] | m[21] | m[22] | m[23])
+    return 0;
+  size_t end = (size_t)m[24] << 24 | (size_t)m[25] << 16 | (size_t)m[26] << 8 | m[27];
+  if (end < 28 || end > len)
+    return 0;
+
+  int next = m[16];
+  for (size_t pos = 28; next != 0;) {
+    if (pos + 4 > end)
+      return 0;
+    size_t p_len = get16(m + pos + 2);
+    if (p_len < 4 || pos + p_len > end)
+      return 0;
+    const unsigned char *body = m + pos + 4;
+    size_t b_len = p_len - 4;
+    if (next == 33 && !out->has_sa) { /* SA */
+      if (!ike_parse_sa(body, b_len, out))
+        return 0;
+    } else if (next == 41) { /* Notify: protocol (1), SPI size (1), type (2), SPI, data. */
+      if (b_len < 4 || 4 + (size_t)body[1] > b_len)
+        return 0;
+      unsigned type = get16(body + 2);
+      const unsigned char *data = body + 4 + body[1];
+      size_t d_len = b_len - 4 - body[1];
+      if (type < 16384 && out->error == 0)
+        out->error = (int)type;
+      if (type == IKE_NOTIFY_INVALID_KE_PAYLOAD && d_len >= 2)
+        out->invalid_ke_group = (uint16_t)get16(data);
+      else if (type == IKE_NOTIFY_COOKIE && d_len >= 1 && d_len <= IKE_COOKIE_MAX) {
+        memcpy(out->cookie, data, d_len);
+        out->cookie_len = d_len;
+      } else if (type == IKE_NOTIFY_INTERMEDIATE_EXCHANGE_SUPPORTED)
+        out->intermediate = 1;
+    }
+    next = m[pos];
+    pos += p_len;
+  }
+  return 1;
+}
+
+static int ike_is_mlkem(uint16_t id) {
+  return id == IKE_KE_MLKEM512 || id == IKE_KE_MLKEM768 || id == IKE_KE_MLKEM1024;
+}
+
+void pqc_ike_assess(const struct pqc_ike_reply *ike, struct pqc_report *rep) {
+  static const char *const notify_names[] = {[7] = "INVALID_SYNTAX", [14] = "NO_PROPOSAL_CHOSEN", [17] = "INVALID_KE_PAYLOAD", [24] = "AUTHENTICATION_FAILED"};
+  memset(rep, 0, sizeof(*rep));
+
+  if (!ike->has_sa) {
+    const char *action = "Check that the responder takes IKEv2 from this address. sslscan offers AES-GCM and AES-CBC with SHA-2, and Curve25519, NIST curves, MODP-2048 to 4096 and ML-KEM.";
+    if (ike->error == IKE_NOTIFY_INVALID_KE_PAYLOAD)
+      add(rep, "ike-no-proposal", PQC_WARN, action, NULL,
+          "The IKEv2 responder asked for key exchange %s (%u), then gave no usable answer", pqc_ike_transform_name(4, ike->invalid_ke_group), ike->invalid_ke_group);
+    else if (ike->error == 0 && ike->cookie_len)
+      add(rep, "ike-no-proposal", PQC_WARN, "The responder may be under load or limiting new exchanges. Scan again later.", NULL,
+          "The IKEv2 responder kept asking for a cookie and chose no proposal");
+    else {
+      const char *why = ike->error > 0 && ike->error < (int)COUNT(notify_names) && notify_names[ike->error] ? notify_names[ike->error] : "an error";
+      add(rep, "ike-no-proposal", PQC_WARN, action, NULL,
+          "The IKEv2 responder accepted none of the proposals (%s, notification %d)", why, ike->error);
+    }
+    rep->verdict = PQC_INCONCLUSIVE;
+    return;
+  }
+
+  uint16_t mlkem = ike_is_mlkem(ike->ke) ? ike->ke : 0;
+  int additional = 0;
+  for (int i = 0; i < IKE_ADDKE_MAX; i++)
+    if (ike_is_mlkem(ike->addke[i]) && ike->addke[i] > mlkem) {
+      mlkem = ike->addke[i];
+      additional = i + 1;
+    }
+
+  if (mlkem && additional)
+    add(rep, "ike-pq-key-exchange", PQC_PASS, NULL, NULL, "IKEv2 negotiates %s as additional key exchange %d, after %s (RFC 9370)",
+        pqc_ike_transform_name(4, mlkem), additional, pqc_ike_transform_name(4, ike->ke));
+  else if (mlkem)
+    add(rep, "ike-pq-key-exchange", PQC_PASS, NULL, NULL, "IKEv2 negotiates %s as its only key exchange", pqc_ike_transform_name(4, mlkem));
+  else
+    add(rep, "ike-pq-key-exchange", PQC_FAIL, "Add ML-KEM as an additional key exchange (RFC 9370). With strongSwan 6 or later, for example: proposals = aes256gcm16-prfsha384-x25519-ke1_mlkem768.", SRC_IKE "; NSA PP-26-4956, action 2",
+        "No ML-KEM key exchange: IPsec keys agreed today are exposed to 'harvest now, decrypt later'%s",
+        ike->intermediate ? "" : ". The responder doesn't announce IKE_INTERMEDIATE, which additional key exchanges need");
+
+  rep->verdict = mlkem ? PQC_KEX_READY : PQC_NOT_READY;
 }

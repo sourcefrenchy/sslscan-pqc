@@ -977,6 +977,257 @@ static void test_asd(void) {
   CHECK(strcmp(r.asd2030.missing, "ML-DSA-87 certificate chain") == 0);
 }
 
+static void test_share_checks(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+
+  pqc_assess(&f, &r); /* Not tested: no finding. */
+  CHECK(find(&r, "hybrid-share-validation") == NULL);
+
+  for (int i = 0; i < PQC_SHARE_CASES; i++)
+    f.share_checks[i] = (struct pqc_share_check){PQC_SHARE_ALERT, 47};
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "hybrid-share-validation") == PQC_PASS);
+  CHECK(r.verdict == PQC_KEX_READY);
+
+  f.share_checks[PQC_SHARE_SHORT] = (struct pqc_share_check){PQC_SHARE_CLOSED, -1}; /* Closing also refuses. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "hybrid-share-validation") == PQC_PASS);
+
+  f.share_checks[PQC_SHARE_BAD_MLKEM] = (struct pqc_share_check){PQC_SHARE_ALERT, 40};
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "hybrid-share-validation") == PQC_INFO);
+  CHECK(strstr(find(&r, "hybrid-share-validation")->text, "handshake_failure") != NULL);
+
+  f.share_checks[PQC_SHARE_SHORT] = (struct pqc_share_check){PQC_SHARE_RETRY, -1};
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "hybrid-share-validation") == PQC_INFO);
+  CHECK(strstr(find(&r, "hybrid-share-validation")->text, "one byte missing") != NULL);
+
+  f.share_checks[PQC_SHARE_ZERO_X25519] = (struct pqc_share_check){PQC_SHARE_ACCEPTED, -1};
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "hybrid-share-validation") == PQC_FAIL);
+  CHECK(strstr(find(&r, "hybrid-share-validation")->text, "all-zero X25519") != NULL);
+  CHECK(r.verdict == PQC_ACTION_REQUIRED);
+
+  for (int i = 0; i < PQC_SHARE_CASES; i++) /* No answer at all says nothing. */
+    f.share_checks[i] = (struct pqc_share_check){PQC_SHARE_SILENT, -1};
+  pqc_assess(&f, &r);
+  CHECK(find(&r, "hybrid-share-validation") == NULL);
+  CHECK(strcmp(pqc_tls_alert_name(47), "illegal_parameter") == 0);
+  CHECK(strcmp(pqc_tls_alert_name(255), "unknown") == 0);
+}
+
+static void test_policy(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  struct pqc_gate gate;
+  char why[256], err[128];
+
+  pqc_assess(&f, &r); /* The default: NIST IR 8547, signatures still due. */
+  CHECK(r.policy == pqc_policy_default());
+  CHECK(strcmp(r.policy->id, "nist") == 0);
+  CHECK(severity(&r, "policy-deadline") == PQC_INFO);
+  CHECK(r.policy_days[1] > 3000);
+  CHECK(r.verdict == PQC_KEX_READY);
+
+  f.policy = pqc_policy_lookup("chrome");
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "policy-deadline") == PQC_PASS);
+
+  f.policy = pqc_policy_lookup("cnsa2"); /* 1 January 2027 is 24 days after NOW. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "policy-deadline") == PQC_WARN);
+  CHECK(r.policy_days[0] == 24);
+  CHECK(r.verdict == PQC_KEX_READY);
+
+  f.now = (time_t)1798761600; /* The day it is due: overdue. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "policy-deadline") == PQC_FAIL);
+  CHECK(r.verdict == PQC_ACTION_REQUIRED);
+  CHECK(pqc_gate_parse("overdue", &gate, err, sizeof(err)) && gate.overdue && pqc_gate_needs_pqc(&gate));
+  CHECK(pqc_gate_check(&gate, &r, why, sizeof(why)) && strstr(why, "overdue under cnsa2") != NULL);
+
+  f.now = NOW;
+  pqc_assess(&f, &r);
+  CHECK(!pqc_gate_check(&gate, &r, why, sizeof(why)));
+
+  f.policy = pqc_policy_lookup("us-federal"); /* Two deadlines, two findings. */
+  pqc_assess(&f, &r);
+  int n = 0;
+  for (int i = 0; i < r.n_findings; i++)
+    n += strcmp(r.findings[i].id, "policy-deadline") == 0;
+  CHECK(n == 1); /* Key establishment is met; signatures are not. */
+  CHECK(strstr(find(&r, "policy-deadline")->text, "31 December 2031") != NULL);
+
+  CHECK(pqc_policy_lookup("nope") == NULL);
+  CHECK(strstr(pqc_policy_ids(), "uk-ncsc") != NULL);
+  CHECK(pqc_profile_count() == 8 && strcmp(pqc_profile_id(7), "cnsa-2.0") == 0 && pqc_profile_id(8) == NULL);
+}
+
+static void test_certificate_lifetime(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  struct pqc_cert *leaf = &f.chains[0].certs[0];
+
+  leaf->not_before = NOW - 10 * 86400;
+  leaf->not_after = leaf->not_before + 90 * 86400 - 1; /* Let's Encrypt: 90 days. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "certificate-lifetime") == PQC_INFO);
+  CHECK(strstr(find(&r, "certificate-lifetime")->text, "90 days") != NULL);
+
+  leaf->not_after = leaf->not_before + 47 * 86400 - 1;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "certificate-lifetime") == PQC_PASS);
+
+  leaf->not_after = leaf->not_before + 365 * 86400; /* Issued after 15 March 2026: at most 200 days. */
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "certificate-lifetime") == PQC_WARN);
+
+  leaf->not_before = (time_t)1773532800 - 86400; /* Issued the day before: 398 days were still allowed. */
+  leaf->not_after = leaf->not_before + 365 * 86400;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "certificate-lifetime") == PQC_INFO);
+
+  f.chains[0].trusted = 0; /* Private CAs have no such limits. */
+  pqc_assess(&f, &r);
+  CHECK(find(&r, "certificate-lifetime") == NULL);
+}
+
+static void test_origin(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+
+  f.origin_tested = 1;
+  snprintf(f.origin.ip, sizeof(f.origin.ip), "192.0.2.7");
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "origin-pq-key-exchange") == PQC_INFO);
+
+  f.origin.answered = 1;
+  f.origin.group = GROUP_X25519;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "origin-pq-key-exchange") == PQC_FAIL);
+  CHECK(r.verdict == PQC_ACTION_REQUIRED);
+
+  f.origin.group = 0;
+  pqc_assess(&f, &r);
+  CHECK(strstr(find(&r, "origin-pq-key-exchange")->text, "no TLSv1.3") != NULL);
+
+  f.origin.group = GROUP_X25519MLKEM768;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "origin-pq-key-exchange") == PQC_PASS);
+  CHECK(r.verdict == PQC_KEX_READY);
+}
+
+/* Builds an IKE_SA_INIT response: SA with one proposal, then the notifications given. */
+static size_t ike_response(unsigned char *m, const unsigned char spi[8], const uint16_t (*transforms)[2], int n_transforms, const uint16_t *notifies, int n_notifies) {
+  size_t n = 28;
+  int next_at = 16;
+  memcpy(m, spi, 8);
+  memset(m + 8, 0x11, 8);
+  m[17] = 0x20; m[18] = 34; m[19] = 0x20;
+  memset(m + 20, 0, 4);
+  if (n_transforms > 0) {
+    m[next_at] = 33;
+    size_t sa = n;
+    next_at = (int)n;
+    n += 4;
+    size_t prop = n;
+    m[n++] = 0; m[n++] = 0; n += 2;
+    m[n++] = 1; m[n++] = 1; m[n++] = 0; m[n++] = (unsigned char)n_transforms;
+    for (int i = 0; i < n_transforms; i++) {
+      int bits = transforms[i][0] == 1;
+      m[n++] = i + 1 == n_transforms ? 0 : 3; m[n++] = 0;
+      m[n++] = 0; m[n++] = bits ? 12 : 8;
+      m[n++] = (unsigned char)transforms[i][0]; m[n++] = 0;
+      m[n++] = (unsigned char)(transforms[i][1] >> 8); m[n++] = (unsigned char)transforms[i][1];
+      if (bits) { m[n++] = 0x80; m[n++] = 0x0e; m[n++] = 0x01; m[n++] = 0x00; }
+    }
+    m[prop + 2] = (unsigned char)((n - prop) >> 8); m[prop + 3] = (unsigned char)(n - prop);
+    m[sa + 1] = 0; m[sa + 2] = (unsigned char)((n - sa) >> 8); m[sa + 3] = (unsigned char)(n - sa);
+  }
+  for (int i = 0; i < n_notifies; i++) {
+    m[next_at] = 41;
+    next_at = (int)n;
+    size_t start = n;
+    n += 4;
+    m[n++] = 0; m[n++] = 0; m[n++] = (unsigned char)(notifies[i] >> 8); m[n++] = (unsigned char)notifies[i];
+    if (notifies[i] == IKE_NOTIFY_INVALID_KE_PAYLOAD) { m[n++] = 0; m[n++] = 19; }
+    if (notifies[i] == IKE_NOTIFY_COOKIE) { memset(m + n, 0xcc, 16); n += 16; }
+    m[start + 1] = 0; m[start + 2] = (unsigned char)((n - start) >> 8); m[start + 3] = (unsigned char)(n - start);
+  }
+  m[next_at] = 0;
+  m[24] = 0; m[25] = 0; m[26] = (unsigned char)(n >> 8); m[27] = (unsigned char)n;
+  return n;
+}
+
+static void test_ike(void) {
+  static const unsigned char spi[8] = {1, 2, 3, 4, 5, 6, 7, 8}, other[8] = {9};
+  static const uint16_t pq[][2] = {{1, 20}, {2, 6}, {4, 31}, {6, IKE_KE_MLKEM768}};
+  static const uint16_t classical[][2] = {{1, 12}, {2, 5}, {3, 12}, {4, 19}, {6, 0}};
+  static const uint16_t pure[][2] = {{1, 20}, {2, 6}, {4, IKE_KE_MLKEM1024}};
+  const uint16_t intermediate[] = {IKE_NOTIFY_INTERMEDIATE_EXCHANGE_SUPPORTED};
+  unsigned char m[1024];
+  struct pqc_ike_reply ike;
+  struct pqc_report r;
+
+  size_t n = ike_response(m, spi, pq, 4, intermediate, 1);
+  CHECK(pqc_ike_parse_response(m, n, spi, &ike));
+  CHECK(ike.has_sa && ike.encr == 20 && ike.encr_bits == 256 && ike.prf == 6 && ike.ke == 31 && ike.addke[0] == IKE_KE_MLKEM768 && ike.intermediate);
+  pqc_ike_assess(&ike, &r);
+  CHECK(severity(&r, "ike-pq-key-exchange") == PQC_PASS && r.verdict == PQC_KEX_READY);
+  CHECK(strstr(find(&r, "ike-pq-key-exchange")->text, "ML-KEM-768 as additional key exchange 1") != NULL);
+
+  CHECK(!pqc_ike_parse_response(m, n, other, &ike)); /* Someone else's exchange. */
+  CHECK(ike.has_sa && ike.addke[0] == IKE_KE_MLKEM768); /* A rejected message leaves the last good reply alone. */
+  for (size_t cut = 0; cut < n; cut++) /* Every truncation is refused, never read past. */
+    CHECK(!pqc_ike_parse_response(m, cut, spi, &ike));
+  unsigned char bad[1024];
+  memcpy(bad, m, n);
+  bad[28 + 2] = 0xff; /* The SA payload claims more than there is. */
+  struct pqc_ike_reply untouched;
+  memset(&untouched, 0, sizeof(untouched));
+  CHECK(!pqc_ike_parse_response(bad, n, spi, &untouched) && !untouched.has_sa);
+  memcpy(bad, m, n);
+  bad[n - 1] = 0xff; /* The SA is fine, but the notify after it runs past the end: nothing may be kept. */
+  bad[n - 6] = 0xff;
+  CHECK(!pqc_ike_parse_response(bad, n, spi, &untouched) && !untouched.has_sa && untouched.addke[0] == 0);
+  memcpy(bad, m, n);
+  bad[19] = 0x08; /* A request, not a response. */
+  CHECK(!pqc_ike_parse_response(bad, n, spi, &ike));
+
+  n = ike_response(m, spi, classical, 5, NULL, 0);
+  CHECK(pqc_ike_parse_response(m, n, spi, &ike));
+  CHECK(ike.integ == 12 && ike.ke == 19 && ike.addke[0] == 0 && !ike.intermediate);
+  pqc_ike_assess(&ike, &r);
+  CHECK(severity(&r, "ike-pq-key-exchange") == PQC_FAIL && r.verdict == PQC_NOT_READY);
+  CHECK(strstr(find(&r, "ike-pq-key-exchange")->text, "IKE_INTERMEDIATE") != NULL);
+
+  n = ike_response(m, spi, pure, 3, NULL, 0);
+  CHECK(pqc_ike_parse_response(m, n, spi, &ike));
+  pqc_ike_assess(&ike, &r);
+  CHECK(severity(&r, "ike-pq-key-exchange") == PQC_PASS && strstr(find(&r, "ike-pq-key-exchange")->text, "ML-KEM-1024 as its only") != NULL);
+
+  const uint16_t no_proposal[] = {IKE_NOTIFY_NO_PROPOSAL_CHOSEN};
+  n = ike_response(m, spi, NULL, 0, no_proposal, 1);
+  CHECK(pqc_ike_parse_response(m, n, spi, &ike) && !ike.has_sa && ike.error == 14);
+  pqc_ike_assess(&ike, &r);
+  CHECK(severity(&r, "ike-no-proposal") == PQC_WARN && r.verdict == PQC_INCONCLUSIVE);
+  CHECK(strstr(find(&r, "ike-no-proposal")->text, "NO_PROPOSAL_CHOSEN") != NULL);
+
+  const uint16_t invalid_ke[] = {IKE_NOTIFY_INVALID_KE_PAYLOAD};
+  n = ike_response(m, spi, NULL, 0, invalid_ke, 1);
+  CHECK(pqc_ike_parse_response(m, n, spi, &ike) && ike.invalid_ke_group == 19);
+
+  const uint16_t cookie[] = {IKE_NOTIFY_COOKIE};
+  n = ike_response(m, spi, NULL, 0, cookie, 1);
+  CHECK(pqc_ike_parse_response(m, n, spi, &ike) && ike.cookie_len == 16 && ike.cookie[0] == 0xcc && ike.error == 0);
+
+  CHECK(strcmp(pqc_ike_transform_name(4, 36), "ML-KEM-768") == 0);
+  CHECK(strcmp(pqc_ike_transform_name(7, 37), "ML-KEM-1024") == 0);
+  CHECK(strcmp(pqc_ike_transform_name(1, 9999), "unknown") == 0);
+}
+
 int main(void) {
   struct tm tm = *gmtime(&(time_t){PQC_CHROME_P256_DEADLINE});
   CHECK(tm.tm_year == 127 && tm.tm_mon == 2 && tm.tm_mday == 15 && tm.tm_hour == 0);
@@ -1018,6 +1269,11 @@ int main(void) {
   test_nothing_negotiated();
   test_tls12();
   test_asd();
+  test_share_checks();
+  test_policy();
+  test_certificate_lifetime();
+  test_origin();
+  test_ike();
   if (failures == 0)
     puts("test_pqc: all tests passed");
   return failures != 0;

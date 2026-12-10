@@ -145,6 +145,7 @@ struct sslCipher
 };
 
 struct pqc_gate;
+struct pqc_policy;
 struct exporter;
 
 struct sslCheckOptions
@@ -173,6 +174,10 @@ struct sslCheckOptions
     int pqc;
     int ssh;                 /* Assess an SSH server instead of TLS. */
     int ssh_all;             /* --ssh was given, so every target is SSH. */
+    int ike;                 /* Assess an IKEv2 responder (UDP) instead of TLS. */
+    int ike_all;             /* --ike was given, so every target is IKEv2. */
+    char origin[256];        /* --origin: the server behind a CDN, or empty. */
+    const struct pqc_policy *policy; /* --policy, or NULL for the default. */
     int starttls_ftp;
     int starttls_imap;
     int starttls_irc;
@@ -384,6 +389,7 @@ int testConnection(struct sslCheckOptions *);
 int testHost(struct sslCheckOptions *);
 void gateFailed(struct sslCheckOptions *, const char *);
 int testSSH(struct sslCheckOptions *);
+int testIKE(struct sslCheckOptions *);
 int loadCerts(struct sslCheckOptions *);
 int checkCertificateProtocols(struct sslCheckOptions *, const SSL_METHOD *);
 int checkCertificate(struct sslCheckOptions *, const SSL_METHOD *);

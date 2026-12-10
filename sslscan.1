@@ -192,6 +192,18 @@ Send RDP preamble before starting scan.
 .br
 Assess an SSH server's post-quantum readiness instead of TLS, from the key exchange methods and host key types it offers before login. The default port is 22. In a \fB\-\-targets\fR file, a line ssh://host[:port] does this for one host.
 .TP
+.B \-\-ike
+.br
+Assess an IKEv2 responder (IPsec VPN) instead of TLS: send an IKE_SA_INIT request offering ML-KEM, as the main key exchange and as an additional one (RFC 9370), and report which proposal it chooses. Nothing is authenticated or set up. The default port is UDP 500. In a \fB\-\-targets\fR file, a line ike://host[:port] does this for one host.
+.TP
+.B \-\-policy=<id>
+.br
+With \fB\-\-pqc\fR, report the deadlines of one rulebook: \fBnist\fR (the default, NIST IR 8547), \fBus-federal\fR (EO 14412), \fBcnsa2\fR, \fBuk-ncsc\fR, \fBeu\fR, \fBasd\fR or \fBchrome\fR. A requirement that is not met is INFO, WARN within a year of its deadline, and FAIL once it has passed.
+.TP
+.B \-\-origin=<address>
+.br
+With \fB\-\-pqc\fR and one host, also make a browser's offer to this origin server behind a CDN, with the same SNI name and port, and report whether it has post-quantum key exchange too.
+.TP
 .B \-\-bugs
 .br
 Enables workarounds for SSL bugs
@@ -225,16 +237,17 @@ Write a CycloneDX 1.6 cryptography bill of materials: the protocols, algorithms 
 .TP
 .B \-\-sarif=<file>
 .br
-Write the FAIL and WARN findings of \fB\-\-pqc\fR or \fB\-\-ssh\fR as a SARIF 2.1.0 log, for code scanning tools. Needs one of those options. - means stdout.
+Write the FAIL and WARN findings of \fB\-\-pqc\fR, \fB\-\-ssh\fR or \fB\-\-ike\fR as a SARIF 2.1.0 log, for code scanning tools. Needs one of those options. - means stdout.
 .br
 .TP
 .B \-\-fail\-on=<list>
 .br
 Exit with code 3 if any host meets one of these comma-separated conditions, and print the reasons on stderr.
-\fBunreachable\fR works on its own; the others need \fB\-\-pqc\fR or \fB\-\-ssh\fR:
+\fBunreachable\fR works on its own; the others need \fB\-\-pqc\fR, \fB\-\-ssh\fR or \fB\-\-ike\fR:
 \fBnot-ready\fR, \fBaction-required\fR (that or worse), \fBnot-post-quantum\fR and \fBinconclusive\fR for verdicts;
 \fBfail\fR and \fBwarn\fR for any finding that severe or worse; a guidance id such as \fBcnsa-2.0\fR (TLS only), which fails unless it is met (an unknown result fails too);
-or a finding id such as \fBp256-ca\fR, which fails when that finding is reported as anything but a pass. \fBssh-*\fR ids apply to SSH servers, the others to TLS.
+\fBoverdue\fR when a \fB\-\-policy\fR deadline has passed (TLS only);
+or a finding id such as \fBp256-ca\fR, which fails when that finding is reported as anything but a pass. \fBssh-*\fR ids apply to SSH servers, \fBike-*\fR ids to IKEv2 responders, the others to TLS.
 \fBinconclusive\fR also fails on hosts that can't be reached.
 .br
 .TP

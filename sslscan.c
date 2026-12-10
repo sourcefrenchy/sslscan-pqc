@@ -96,6 +96,7 @@
   #include <signal.h>
 #endif
 #include <string.h>
+#include <ctype.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <openssl/ec.h>
@@ -4059,7 +4060,9 @@ static void testTarget(struct sslCheckOptions *options) {
     json_add_array(options->json, "errors");
     ASN1_TIME_free(now);
   }
-  if (testConnection(options)) {
+  if (options->ike) /* UDP: there is no connection to test first. */
+    testIKE(options);
+  else if (testConnection(options)) {
     json_add_bool(options->json, "connected", true);
     if (options->ssh)
       testSSH(options);
@@ -4461,6 +4464,36 @@ int main(int argc, char *argv[])
         else if (strcmp("--ssh", argv[argLoop]) == 0)
             options->ssh = options->ssh_all = true;
 
+        // Assess IKEv2 key exchange instead of TLS
+        else if (strcmp("--ike", argv[argLoop]) == 0)
+            options->ike = options->ike_all = true;
+
+        // Whose deadlines --pqc holds the server to
+        else if (strncmp("--policy=", argv[argLoop], 9) == 0)
+        {
+            options->policy = pqc_policy_lookup(argv[argLoop] + 9);
+            if (options->policy == NULL)
+            {
+                printf_error("--policy: unknown policy '%s'; use one of: %s.", argv[argLoop] + 9, pqc_policy_ids());
+                exit(1);
+            }
+        }
+
+        // The origin server behind a CDN, to compare with what visitors get
+        else if (strncmp("--origin=", argv[argLoop], 9) == 0)
+        {
+            const char *origin = argv[argLoop] + 9;
+            int bad = origin[0] == '\0' || strlen(origin) >= sizeof(options->origin);
+            for (const char *c = origin; *c && !bad; c++)
+                bad = !(isalnum((unsigned char)*c) || *c == '.' || *c == '-' || *c == ':' || *c == '_');
+            if (bad)
+            {
+                printf_error("--origin needs an IP address or a host name.");
+                exit(1);
+            }
+            snprintf(options->origin, sizeof(options->origin), "%s", origin);
+        }
+
         // IPv4 only
         else if ((strcmp("--ipv4", argv[argLoop]) == 0) || (strcmp("-4", argv[argLoop]) == 0))
             options->ipv6 = false;
@@ -4571,6 +4604,8 @@ int main(int argc, char *argv[])
                     options->port = 3389;
                 else if (options->ssh)
                     options->port = 22;
+                else if (options->ike)
+                    options->port = 500;
                 else
                     options->port = 443;
             }
@@ -4593,25 +4628,40 @@ int main(int argc, char *argv[])
             printf_error("No host given. See %s --help.", argv[0]);
         exit(1);
     }
-    if (options->gate != NULL && pqc_gate_needs_pqc(options->gate) && !options->pqc && !options->ssh && mode != mode_help && mode != mode_version)
+    if (options->gate != NULL && pqc_gate_needs_pqc(options->gate) && !options->pqc && !options->ssh && !options->ike && mode != mode_help && mode != mode_version)
     {
-        printf_error("These --fail-on conditions need --pqc or --ssh; only 'unreachable' works without them.");
+        printf_error("These --fail-on conditions need --pqc, --ssh or --ike; only 'unreachable' works without them.");
         exit(1);
     }
-    if (sarif_path != NULL && !options->pqc && !options->ssh && mode != mode_help && mode != mode_version)
+    if (sarif_path != NULL && !options->pqc && !options->ssh && !options->ike && mode != mode_help && mode != mode_version)
     {
-        printf_error("--sarif writes the findings of --pqc or --ssh, so it needs one of them.");
+        printf_error("--sarif writes the findings of --pqc, --ssh or --ike, so it needs one of them.");
         exit(1);
     }
-    if (options->gate != NULL && options->gate->n_profiles > 0 && options->ssh && mode != mode_help && mode != mode_version)
+    if (options->gate != NULL && (options->gate->n_profiles > 0 || options->gate->overdue) && (options->ssh || options->ike) && mode != mode_help && mode != mode_version)
     {
-        printf_error("--fail-on: guidance ids such as cnsa-2.0 only apply to TLS, not to --ssh.");
+        printf_error("--fail-on: guidance ids such as cnsa-2.0, and overdue, only apply to TLS, not to --ssh or --ike.");
         exit(1);
     }
-    if (options->ssh && (options->starttls_ftp || options->starttls_imap || options->starttls_irc || options->starttls_ldap || options->starttls_pop3 ||
+    if ((options->ssh || options->ike) && (options->starttls_ftp || options->starttls_imap || options->starttls_irc || options->starttls_ldap || options->starttls_pop3 ||
         options->starttls_smtp || options->starttls_mysql || options->starttls_xmpp || options->starttls_psql || options->rdp))
     {
-        printf_error("--ssh can't be combined with --rdp or STARTTLS.");
+        printf_error("--ssh and --ike can't be combined with --rdp or STARTTLS.");
+        exit(1);
+    }
+    if (options->ssh && options->ike)
+    {
+        printf_error("--ssh and --ike can't be combined; use ssh:// and ike:// lines in a --targets file.");
+        exit(1);
+    }
+    if (mode != mode_help && mode != mode_version && options->origin[0] && (!options->pqc || options->ssh || options->ike || mode == mode_multiple))
+    {
+        printf_error("--origin compares one TLS host with its origin server, so it needs --pqc and a single host.");
+        exit(1);
+    }
+    if (mode != mode_help && mode != mode_version && options->policy != NULL && !options->pqc)
+    {
+        printf_error("--policy sets the deadlines that --pqc checks, so it needs --pqc.");
         exit(1);
     }
     if (mode != mode_help)
@@ -4775,10 +4825,15 @@ int main(int argc, char *argv[])
             printf("  %s--sarif=<file>%s       Write the --pqc and --ssh findings as SARIF 2.1.0 (- for STDOUT)\n", COL_GREEN, RESET);
             printf("  %s--ssh%s                Assess SSH post-quantum readiness instead of TLS (port 22).\n", COL_GREEN, RESET);
             printf("                       In a --targets file, ssh://host[:port] does this for one line\n");
+            printf("  %s--ike%s                Assess IKEv2 (IPsec VPN) post-quantum key exchange instead of TLS\n", COL_GREEN, RESET);
+            printf("                       (UDP port 500). In a --targets file, ike://host[:port] does this for one line\n");
+            printf("  %s--policy=<id>%s        Whose deadlines --pqc reports: %s (default: nist)\n", COL_GREEN, RESET, pqc_policy_ids());
+            printf("  %s--origin=<address>%s   With --pqc, also test the origin server behind a CDN, using the same SNI name\n", COL_GREEN, RESET);
             printf("  %s--fail-on=<list>%s     Exit with code 3 if a host meets any of these conditions:\n", COL_GREEN, RESET);
             printf("                       unreachable, and with --pqc: not-ready, action-required,\n");
             printf("                       not-post-quantum, inconclusive, fail, warn, a guidance id\n");
-            printf("                       such as cnsa-2.0 (fails unless met), or a finding id\n");
+            printf("                       such as cnsa-2.0 (fails unless met), overdue (a --policy deadline\n");
+            printf("                       has passed), or a finding id\n");
             printf("  %s--help%s               Display the help text you are now reading\n\n", COL_GREEN, RESET);
             printf("%sExample:%s\n", COL_BLUE, RESET);
             printf("  %s%s 127.0.0.1%s\n", COL_GREEN, argv[0], RESET);
@@ -4819,12 +4874,27 @@ int main(int argc, char *argv[])
                                     memmove(line, line + 8, (strlen(line) - 8));
                                     memset(line + (strlen(line) - 8), 0, 8);
                                 }
-                                // ssh:// makes this one target an SSH server
+                                // ssh:// makes this one target an SSH server, ike:// an IKEv2 responder
                                 options->ssh = options->ssh_all;
+                                options->ike = options->ike_all;
+                                if (strncmp(line, "ike://", 6) == 0)
+                                {
+                                    memmove(line, line + 6, strlen(line + 6) + 1);
+                                    options->ike = true;
+                                    options->ssh = false;
+                                    if (options->starttls_ftp || options->starttls_imap || options->starttls_irc || options->starttls_ldap || options->starttls_pop3 ||
+                                        options->starttls_smtp || options->starttls_mysql || options->starttls_xmpp || options->starttls_psql || options->rdp)
+                                    {
+                                        printf_error("Skipping ike://%s: IKEv2 can't be combined with --rdp or STARTTLS.", line);
+                                        readLine(targetsFile, line, sizeof(line));
+                                        continue;
+                                    }
+                                }
                                 if (strncmp(line, "ssh://", 6) == 0)
                                 {
                                     memmove(line, line + 6, strlen(line + 6) + 1); // With its NUL, so no old bytes are left to read.
                                     options->ssh = true;
+                                    options->ike = false;
                                     if (options->starttls_ftp || options->starttls_imap || options->starttls_irc || options->starttls_ldap || options->starttls_pop3 ||
                                         options->starttls_smtp || options->starttls_mysql || options->starttls_xmpp || options->starttls_psql || options->rdp)
                                     {
@@ -4866,7 +4936,7 @@ int main(int argc, char *argv[])
                                 // Otherwise assume 443, or 22 for SSH
                                 else
                                 {
-                                    options->port = options->ssh ? 22 : 443;
+                                    options->port = options->ssh ? 22 : options->ike ? 500 : 443;
                                 }
 
                                 // Test the host...
@@ -6030,23 +6100,15 @@ bs *makeClientHello(struct sslCheckOptions *options, unsigned int tls_version, b
     0x03, (unsigned char)tls_handshake_version_low_byte, // Version: TLS 1.x
   }, 11);
 
-  /* "Random" 32 bytes. */
-  uint32_t rand = htonl(time_now);
-  bs_append_uint32_t(client_hello, rand); /* The first 4 bytes is the timestamp. */
-
-  for (int i = 1; i < 8; i++) {
-    rand = rand + (time_now ^ (uint32_t)((~(i + 0) << 24) | (~(i + 1) << 16) | (~(i + 2) << 8) | (~(i + 3) << 0)));
-    bs_append_uint32_t(client_hello, rand);
-  }
-
-  /* Session ID Length: 32 */
+  /* Random (32 bytes), then a 32-byte session ID, as TLSv1.3 middlebox compatibility mode sends.  Both come from the
+     CSPRNG; should it fail, a value derived from the time still makes a well-formed message. */
+  unsigned char random_bytes[64];
+  if (RAND_bytes(random_bytes, sizeof(random_bytes)) != 1)
+    for (size_t i = 0; i < sizeof(random_bytes); i++)
+      random_bytes[i] = (unsigned char)((uint32_t)time_now >> (8 * (i % 4))) ^ (unsigned char)(i * 37u);
+  bs_append_bytes(client_hello, random_bytes, 32);
   bs_append_bytes(client_hello, (unsigned char []) { 32 }, 1);
-
-  /* A "random" 32-byte session ID. */
-  for (int i = 0; i < 8; i++) {
-    rand += (time_now ^ (uint32_t)((~(i + 0) << 24) | (~(i + 1) << 16) | (~(i + 2) << 8) | (~(i + 3) << 0)));
-    bs_append_uint32_t(client_hello, rand);
-  }
+  bs_append_bytes(client_hello, random_bytes + 32, 32);
 
   /* Add the length (in bytes) of the ciphersuites list to the Client Hello. */
   bs_append_ushort(client_hello, bs_get_len(ciphersuite_list));
@@ -6991,6 +7053,7 @@ struct pqc_hello {
   int tls13;
   int pad_to; /* Minimum size in bytes, or 0. */
   int browser; /* Offer only the signature algorithms that browsers do. */
+  int damage;  /* 1 + a pqc_share_case: break the first key share on purpose; 0 to leave it alone. */
 };
 
 enum pqc_reply { PQC_ACCEPTED, PQC_REFUSED, PQC_CLOSED, PQC_SILENT };
@@ -7036,11 +7099,38 @@ static bs *pqcReadServerHello(int s) {
   return NULL;
 }
 
+/* Breaks the X25519MLKEM768 key share that is first in 'shares' (RFC 10024: the ML-KEM key, then X25519).  Returns false if it isn't there. */
+static int pqcDamageKeyShare(bs **shares, enum pqc_share_case how) {
+  const size_t mlkem = 1184, x25519 = 32, entry = 4 + mlkem + x25519;
+  bs *b = *shares;
+  if (bs_get_len(b) < entry || (bs_get_byte(b, 0) << 8 | bs_get_byte(b, 1)) != GROUP_X25519MLKEM768 || (bs_get_byte(b, 2) << 8 | bs_get_byte(b, 3)) != (int)(mlkem + x25519))
+    return false;
+
+  if (how == PQC_SHARE_BAD_MLKEM) {
+    /* Coefficients are 12 bits; 0xfff is above q = 3329, which FIPS 203's modulus check refuses. */
+    for (size_t i = 4; i < 7; i++)
+      bs_set_byte(b, i, 0xff);
+  } else if (how == PQC_SHARE_ZERO_X25519) {
+    for (size_t i = 4 + mlkem; i < entry; i++)
+      bs_set_byte(b, i, 0);
+  } else if (how == PQC_SHARE_SHORT) {
+    bs *shorter = NULL;
+    bs_new_size(&shorter, entry);
+    bs_append_bytes(shorter, bs_get_bytes(b), entry - 1);
+    bs_append_bytes(shorter, bs_get_bytes(b) + entry, bs_get_len(b) - entry);
+    bs_set_ushort(shorter, 2, mlkem + x25519 - 1);
+    bs_free(shares);
+    *shares = shorter;
+  } else
+    return false;
+  return true;
+}
+
 /* Sends a ClientHello once and classifies the reply.  A connection that closes without a reply can be a refusal or a connection limit, so it is kept apart. */
 static enum pqc_reply pqcSendHello(struct sslCheckOptions *options, const struct pqc_hello *hello, struct pqc_server_hello *sh) {
   bs *ext = NULL, *key_shares = NULL, *client_hello = NULL, *record = NULL;
   enum pqc_reply ret = PQC_SILENT;
-  int s = 0;
+  int s = 0, alert = -1;
 
   memset(sh, 0, sizeof(*sh));
 
@@ -7050,6 +7140,10 @@ static enum pqc_reply pqcSendHello(struct sslCheckOptions *options, const struct
       ret = PQC_REFUSED; /* Can't be tested with this OpenSSL. */
       goto done;
     }
+  if (hello->damage && !pqcDamageKeyShare(&key_shares, hello->damage - 1)) {
+    ret = PQC_REFUSED;
+    goto done;
+  }
 
   ext = makeTLSExtensions(options, !hello->browser);
   if (hello->browser) /* signature_algorithms, the same as in the "browsers" certificate offer. */
@@ -7102,6 +7196,12 @@ static enum pqc_reply pqcSendHello(struct sslCheckOptions *options, const struct
     goto done;
 
   ret = PQC_REFUSED;
+  if (type == 0x15) { /* An alert: level and description, in the clear before the handshake keys. */
+    unsigned char a[7];
+    if (pqcReadBytes(s, a, sizeof(a), time(NULL) + 10) && a[3] == 0 && a[4] == 2)
+      alert = a[6];
+    goto done;
+  }
   if (type != 0x16)
     goto done;
   record = pqcReadServerHello(s);
@@ -7126,6 +7226,7 @@ static enum pqc_reply pqcSendHello(struct sslCheckOptions *options, const struct
     close(s);
   if (ret != PQC_ACCEPTED)
     memset(sh, 0, sizeof(*sh));
+  sh->alert = alert;
   bs_free(&ext);
   bs_free(&key_shares);
   bs_free(&client_hello);
@@ -7271,13 +7372,13 @@ static void pqcDescribeCert(X509 *x, struct pqc_cert *c, int is_leaf) {
   c->usage_ok = pqcUsageFollowsCNSA(x, is_leaf);
   c->eku_ok = X509_get_ext_by_NID(x, NID_ext_key_usage, -1) >= 0 && !(X509_get_extended_key_usage(x) & XKU_ANYEKU);
   c->has_revocation = pqcHasRevocation(x);
-  if (ASN1_TIME_to_tm(X509_get0_notAfter(x), &tm)) {
-    ASN1_TIME *epoch = ASN1_TIME_set(NULL, 0);
-    int days = 0, secs = 0;
-    if (epoch && ASN1_TIME_diff(&days, &secs, epoch, X509_get0_notAfter(x)))
-      c->not_after = (time_t)days * 86400 + secs;
-    ASN1_TIME_free(epoch);
-  }
+  ASN1_TIME *epoch = ASN1_TIME_set(NULL, 0);
+  int days = 0, secs = 0;
+  if (epoch && ASN1_TIME_to_tm(X509_get0_notAfter(x), &tm) && ASN1_TIME_diff(&days, &secs, epoch, X509_get0_notAfter(x)))
+    c->not_after = (time_t)days * 86400 + secs;
+  if (epoch && ASN1_TIME_to_tm(X509_get0_notBefore(x), &tm) && ASN1_TIME_diff(&days, &secs, epoch, X509_get0_notBefore(x)))
+    c->not_before = (time_t)days * 86400 + secs;
+  ASN1_TIME_free(epoch);
 }
 
 /* What a client offers, in order of preference. */
@@ -7631,6 +7732,90 @@ static void pqcCheckAddresses(struct sslCheckOptions *options, const struct pqc_
   memcpy(options->addrstr, saved_ip, sizeof(saved_ip));
 }
 
+/* Sends the malformed X25519MLKEM768 key shares of pqc_share_case and records how the server answers each.  Only a
+   refusal the server makes counts: anything sslscan can't read, or can't send, leaves the case untested. */
+static void pqcCheckShares(struct sslCheckOptions *options, bs *ciphers, struct pqc_facts *facts) {
+  static const uint16_t hybrid[] = {GROUP_X25519MLKEM768};
+  struct pqc_server_hello sh;
+
+  /* First the same offer with an intact share: unless it works on its own, a refusal says nothing about the damage. */
+  const struct pqc_hello intact = {hybrid, hybrid, 1, 1, ciphers, false, true, 0, false, 0};
+  struct pqc_tally tally = {0, 0};
+  if (!pqcProbe(options, &intact, &tally, &sh) || sh.is_hrr || !sh.is_tls13 || sh.group != GROUP_X25519MLKEM768)
+    return;
+
+  for (int i = 0; i < PQC_SHARE_CASES; i++) {
+    const struct pqc_hello bad = {hybrid, hybrid, 1, 1, ciphers, false, true, 0, false, i + 1};
+    struct pqc_share_check *c = &facts->share_checks[i];
+    enum pqc_reply reply = pqcSendHello(options, &bad, &sh);
+    if (reply == PQC_SILENT || reply == PQC_CLOSED) { /* Once more, in case of a slow server or a connection limit. */
+      SLEEPMS(250);
+      reply = pqcSendHello(options, &bad, &sh);
+    }
+    c->alert = -1;
+    if (reply == PQC_ACCEPTED)
+      c->reply = sh.is_hrr ? PQC_SHARE_RETRY : PQC_SHARE_ACCEPTED;
+    else if (reply == PQC_REFUSED && sh.alert >= 0) {
+      c->reply = PQC_SHARE_ALERT;
+      c->alert = sh.alert;
+    } else if (reply == PQC_CLOSED)
+      c->reply = PQC_SHARE_CLOSED;
+    else if (reply == PQC_SILENT)
+      c->reply = PQC_SHARE_SILENT;
+    else
+      c->reply = PQC_SHARE_UNTESTED; /* Unreadable, or not sent. */
+  }
+}
+
+/* Makes a browser's offer to the origin server of --origin, with the same SNI name, to see what a CDN can get from it. */
+static void pqcCheckOrigin(struct sslCheckOptions *options, const struct pqc_hello *browser, struct pqc_facts *facts) {
+  struct addrinfo hints = {0}, *found = NULL;
+  const struct sockaddr_in saved4 = options->serverAddress;
+  const struct sockaddr_in6 saved6 = options->serverAddress6;
+  const short saved_type = options->h_addrtype;
+  char saved_ip[sizeof(options->addrstr)];
+  memcpy(saved_ip, options->addrstr, sizeof(saved_ip));
+
+  facts->origin_tested = true;
+  snprintf(facts->origin.ip, sizeof(facts->origin.ip), "%s", options->origin);
+  hints.ai_socktype = SOCK_STREAM;
+  hints.ai_family = options->ipv4 && options->ipv6 ? AF_UNSPEC : options->ipv4 ? AF_INET : AF_INET6;
+  if (getaddrinfo(options->origin, NULL, &hints, &found) != 0 || found == NULL)
+    return;
+
+  if (found->ai_family == AF_INET) {
+    memcpy(&options->serverAddress, found->ai_addr, sizeof(options->serverAddress));
+    options->serverAddress.sin_port = htons(options->port);
+    inet_ntop(AF_INET, &options->serverAddress.sin_addr, options->addrstr, sizeof(options->addrstr));
+  } else if (found->ai_family == AF_INET6) {
+    memcpy(&options->serverAddress6, found->ai_addr, sizeof(options->serverAddress6));
+    options->serverAddress6.sin6_port = htons(options->port);
+    inet_ntop(AF_INET6, &options->serverAddress6.sin6_addr, options->addrstr, sizeof(options->addrstr));
+  }
+  if (found->ai_family == AF_INET || found->ai_family == AF_INET6) {
+    struct pqc_tally tally = {0, 0};
+    struct pqc_server_hello sh;
+    char error[BUFFERSIZE];
+    options->h_addrtype = found->ai_family;
+    snprintf(facts->origin.ip, sizeof(facts->origin.ip), "%s", options->addrstr);
+    /* Connect without tcpConnect() first, which reports an error: an origin that only takes the CDN's connections is common. */
+    int s = socket(found->ai_family, SOCK_STREAM, 0);
+    int reachable = s >= 0 && tcpConnectSocket(s, options, error, sizeof(error)) >= 0;
+    if (s >= 0)
+      close(s);
+    if (reachable && pqcProbe(options, browser, &tally, &sh)) {
+      facts->origin.answered = true;
+      facts->origin.group = sh.is_tls13 ? sh.group : 0;
+    }
+  }
+
+  freeaddrinfo(found);
+  options->serverAddress = saved4;
+  options->serverAddress6 = saved6;
+  options->h_addrtype = saved_type;
+  memcpy(options->addrstr, saved_ip, sizeof(saved_ip));
+}
+
 /* Writes text to the XML output with the special characters escaped. */
 static void pqcXmlText(FILE *f, const char *s) {
   for (; *s; s++)
@@ -7687,6 +7872,75 @@ static void pqcPrintFindings(struct sslCheckOptions *options, struct json *paren
   }
 }
 
+/* How the server answered the malformed hybrid key shares. */
+static void pqcPrintShareChecks(struct sslCheckOptions *options, struct json *pqc, const struct pqc_facts *facts) {
+  static const char *const cases[] = {"invalid ML-KEM key", "one byte short", "all-zero X25519 key"};
+  static const char *const case_ids[] = {"bad-mlkem-key", "short", "zero-x25519"};
+  static const char *const replies[] = {"untested", "refused", "closed", "retry", "accepted", "silent"};
+  int printed = false;
+
+  for (int i = 0; i < PQC_SHARE_CASES; i++) {
+    const struct pqc_share_check *c = &facts->share_checks[i];
+    if (c->reply == PQC_SHARE_UNTESTED)
+      continue;
+    if (!printed) {
+      printf("Malformed X25519MLKEM768 key shares:\n");
+      json_add_array(pqc, "share_checks");
+      printed = true;
+    }
+    const char *color = c->reply == PQC_SHARE_ACCEPTED ? COL_RED : c->reply == PQC_SHARE_ALERT || c->reply == PQC_SHARE_CLOSED ? COL_GREEN : COL_YELLOW;
+    char how[64];
+    if (c->reply == PQC_SHARE_ALERT)
+      snprintf(how, sizeof(how), "refused with %s", pqc_tls_alert_name(c->alert));
+    else
+      snprintf(how, sizeof(how), "%s", c->reply == PQC_SHARE_ACCEPTED ? "ACCEPTED" : c->reply == PQC_SHARE_RETRY ? "asked for a retry" :
+               c->reply == PQC_SHARE_CLOSED ? "refused by closing the connection" : "no answer");
+    printf("  %-26s %s%s%s\n", cases[i], color, how, RESET);
+    printf_xml("   <pqc-share-check case=\"%s\" reply=\"%s\" alert=\"%s\" />\n", case_ids[i], replies[c->reply], c->alert >= 0 ? pqc_tls_alert_name(c->alert) : "");
+    struct json *check = json_add_item(pqc, "share_checks");
+    json_add_string(check, "case", case_ids[i]);
+    json_add_string(check, "reply", replies[c->reply]);
+    json_add_string(check, "alert", c->alert >= 0 ? pqc_tls_alert_name(c->alert) : NULL);
+  }
+}
+
+/* The deadlines of the --policy, and how far the server is from each. */
+static void pqcPrintPolicy(struct sslCheckOptions *options, struct json *pqc, const struct pqc_report *report) {
+  const struct pqc_policy *pol = report->policy;
+  if (pol == NULL)
+    return;
+  printf("\nDeadlines (%s; change with --policy):\n", pol->name);
+  printf_xml("   <pqc-policy id=\"%s\" name=\"%s\">\n", pol->id, pol->name);
+  struct json *policy = json_add_object(pqc, "policy");
+  json_add_string(policy, "id", pol->id);
+  json_add_string(policy, "name", pol->name);
+  json_add_string(policy, "source", pol->source);
+  json_add_array(policy, "requirements");
+  for (int i = 0; i < PQC_POLICY_RULES && pol->rules[i].profile; i++) {
+    const struct pqc_policy_rule *r = &pol->rules[i];
+    const struct pqc_profile *p = NULL;
+    for (int k = 0; k < pqc_profile_count(); k++)
+      if (strcmp(pqc_profile_id(k), r->profile) == 0)
+        p = pqc_profile_result(report, k);
+    if (p == NULL)
+      continue;
+    long days = report->policy_days[i];
+    const char *status = p->result == PQC_YES ? "met" : p->result == PQC_UNKNOWN ? "unknown" : days <= 0 ? "overdue" : "due";
+    const char *color = p->result == PQC_YES ? COL_GREEN : days <= 0 ? COL_RED : days <= 365 ? COL_YELLOW : "";
+    char left[48] = "";
+    if (p->result != PQC_YES)
+      snprintf(left, sizeof(left), days <= 0 ? " (%ld days overdue)" : " (%ld days left)", days <= 0 ? -days : days);
+    printf("  %-24s %-40s %s%s%s%s\n", r->profile, r->when, color, status, left, RESET);
+    printf_xml("    <requirement profile=\"%s\" when=\"%s\" status=\"%s\" days-left=\"%ld\" />\n", r->profile, r->when, status, days);
+    struct json *req = json_add_item(policy, "requirements");
+    json_add_string(req, "profile", r->profile);
+    json_add_string(req, "when", r->when);
+    json_add_string(req, "status", status);
+    json_add_int(req, "days_left", days);
+  }
+  printf_xml("   </pqc-policy>\n");
+}
+
 static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_facts *facts, const struct pqc_report *report) {
   printf("\n  %sPost-Quantum Readiness:%s\n", COL_BLUE, RESET);
   printf_xml("  <pqc verdict=\"%s\" browser-group=\"%s\">\n", pqc_verdict_id(report->verdict), pqc_group_name(facts->browser_group));
@@ -7739,6 +7993,19 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
     }
   }
 
+  pqcPrintShareChecks(options, pqc, facts);
+
+  if (facts->origin_tested) {
+    const struct pqc_address *o = &facts->origin;
+    const char *got = !o->answered ? "no connection" : o->group ? pqc_group_name(o->group) : "no TLSv1.3";
+    printf("What a browser gets from the origin server:\n  %-40s %s%s%s\n", o->ip, pqc_group_is_standard_pq(o->group) ? COL_GREEN : COL_YELLOW, got, RESET);
+    printf_xml("   <pqc-origin ip=\"%s\" answered=\"%d\" group=\"%s\" />\n", o->ip, o->answered, pqc_group_name(o->group));
+    struct json *origin = json_add_object(pqc, "origin");
+    json_add_string(origin, "ip", o->ip);
+    json_add_bool(origin, "answered", o->answered);
+    json_add_string(origin, "group", o->group ? pqc_group_name(o->group) : NULL);
+  }
+
   for (int c = 0; c < facts->n_chains; c++) {
     const struct pqc_chain *chain = &facts->chains[c];
     printf("Certificate chain (%s%s%s%s):\n", chain->label, chain->trusted ? "" : "; not trusted by the local store, shown as served",
@@ -7777,14 +8044,10 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
 
   struct json *profiles = json_add_object(pqc, "profiles");
   printf("\nMeets published guidance:\n");
-  pqcPrintProfile(options, profiles, "ncsc-pq-tls13", "NCSC post-quantum TLS key exchange", &report->ncsc);
-  pqcPrintProfile(options, profiles, "eu-acm-3.0", "EU, BSI and ANSSI hybrid key exchange", &report->eu_kex);
-  pqcPrintProfile(options, profiles, "asd-ism-2030", "Australia's ISM after 2030", &report->asd2030);
-  pqcPrintProfile(options, profiles, "nist-key-establishment", "NIST post-quantum key exchange (FIPS 203)", &report->nist_kex);
-  pqcPrintProfile(options, profiles, "nist-signatures", "NIST post-quantum signatures (FIPS 204/205)", &report->nist_sig);
-  pqcPrintProfile(options, profiles, "chrome-2027-03-15", "Chrome from 15 March 2027 (no P-256 CA)", &report->chrome2027);
-  pqcPrintProfile(options, profiles, "cnsa-1.0", "NSA CNSA 1.0 (interim, classical)", &report->cnsa1);
-  pqcPrintProfile(options, profiles, "cnsa-2.0", "NSA CNSA 2.0 (National Security Systems)", &report->cnsa2);
+  for (int i = 0; i < pqc_profile_count(); i++)
+    pqcPrintProfile(options, profiles, pqc_profile_id(i), pqc_profile_name(i), pqc_profile_result(report, i));
+
+  pqcPrintPolicy(options, pqc, report);
 
   const char *color = report->verdict == PQC_NOT_READY ? COL_RED : (report->verdict == PQC_ACTION_REQUIRED || report->verdict == PQC_INCONCLUSIVE ? COL_YELLOW : COL_GREEN);
   printf("\nVerdict: %s%s%s\n\n", color, pqc_verdict_text(report->verdict), RESET);
@@ -7877,6 +8140,11 @@ int testPQC(struct sslCheckOptions *options) {
         facts->hrr_upgrade = sh.is_hrr && sh.group == GROUP_X25519MLKEM768 ? 1 : (sh.group == GROUP_X25519 ? -1 : 0);
     }
 
+    /* Malformed hybrid key shares, offered alone so that nothing but rejecting them is correct. */
+    for (int i = 0; i < facts->n_groups; i++)
+      if (facts->groups[i] == GROUP_X25519MLKEM768)
+        pqcCheckShares(options, tls13_ciphers, facts);
+
     /* Use a group the server is known to accept, so that only the cipher suite is being tested. */
     if (facts->n_groups > 0) {
       bs_new(&ciphers);
@@ -7908,6 +8176,9 @@ int testPQC(struct sslCheckOptions *options) {
   }
 
   pqcCheckAddresses(options, &browser, browser_answered, facts);
+  if (options->origin[0])
+    pqcCheckOrigin(options, &browser, facts);
+  facts->policy = options->policy;
   if (!options->rdp && !options->starttls_ftp && !options->starttls_imap && !options->starttls_irc && !options->starttls_ldap && !options->starttls_pop3 &&
       !options->starttls_smtp && !options->starttls_mysql && !options->starttls_xmpp && !options->starttls_psql)
     pqcReadSoftware(options, &facts->software);
@@ -8134,6 +8405,348 @@ int testSSH(struct sslCheckOptions *options) {
       gateFailed(options, why);
   }
   FREE(ssh);
+  FREE(report);
+  return true;
+}
+
+/* IKEv2 (RFC 7296).  Appends the public value for a key exchange method, in its IKEv2 encoding.  Returns false if it can't be made. */
+static int ikeAppendKeyData(bs *out, uint16_t method) {
+  const char *curve = NULL, *modp = NULL;
+  int mlkem = 0;
+  switch (method) {
+    case 14: modp = "modp_2048"; break;
+    case 15: modp = "modp_3072"; break;
+    case 16: modp = "modp_4096"; break;
+    case 19: curve = "P-256"; break;
+    case 20: curve = "P-384"; break;
+    case 21: curve = "P-521"; break;
+    case 31: curve = "X25519"; break;
+    case 32: curve = "X448"; break;
+    case IKE_KE_MLKEM512: mlkem = 512; break;
+    case IKE_KE_MLKEM768: mlkem = 768; break;
+    case IKE_KE_MLKEM1024: mlkem = 1024; break;
+    default: return false;
+  }
+  if (mlkem)
+    return bs_append_mlkem(mlkem, out);
+
+  EVP_PKEY *pkey = NULL;
+  if (modp != NULL) {
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, "DH", NULL);
+    if (ctx == NULL || EVP_PKEY_keygen_init(ctx) <= 0 || EVP_PKEY_CTX_set_group_name(ctx, modp) <= 0 || EVP_PKEY_generate(ctx, &pkey) <= 0)
+      pkey = NULL;
+    EVP_PKEY_CTX_free(ctx);
+  } else
+    pkey = curve[0] == 'X' ? EVP_PKEY_Q_keygen(NULL, NULL, curve) : EVP_EC_gen(curve);
+
+  unsigned char *pub = NULL;
+  size_t len = pkey ? EVP_PKEY_get1_encoded_public_key(pkey, &pub) : 0;
+  EVP_PKEY_free(pkey);
+  if (len == 0)
+    return false;
+  /* NIST curves are x | y, without the 0x04 that marks an uncompressed point (RFC 5903). */
+  int skip = (curve != NULL && curve[0] == 'P' && pub[0] == 0x04) ? 1 : 0;
+  bs_append_bytes(out, pub + skip, len - skip);
+  OPENSSL_free(pub);
+  return true;
+}
+
+/* Appends a generic payload header and body.  'next' is the type of the payload after this one. */
+static void ikeAppendPayload(bs *out, int next, bs *body) {
+  bs_append_bytes(out, (unsigned char []) {(unsigned char)next, 0}, 2);
+  bs_append_ushort(out, 4 + bs_get_len(body));
+  bs_append_bs(out, body);
+}
+
+static void ikeAppendTransform(bs *out, int last, int type, uint16_t id, int key_bits) {
+  bs_append_bytes(out, (unsigned char []) {last ? 0 : 3, 0}, 2);
+  bs_append_ushort(out, key_bits ? 12 : 8);
+  bs_append_bytes(out, (unsigned char []) {(unsigned char)type, 0}, 2);
+  bs_append_ushort(out, id);
+  if (key_bits) {
+    bs_append_ushort(out, 0x800e); /* Key Length, type/value */
+    bs_append_ushort(out, key_bits);
+  }
+}
+
+/* One IKE proposal.  AEAD ciphers have no integrity transform, so they need a proposal of their own (RFC 7296, section 3.3). */
+static void ikeAppendProposal(bs *out, int number, int last, int aead, int addke) {
+  static const uint16_t prfs[] = {6, 5, 7};
+  static const uint16_t integs[] = {13, 12, 14};
+  static const uint16_t kes[] = {31, 19, 20, 21, 14, 15, 16, 32, IKE_KE_MLKEM768, IKE_KE_MLKEM1024, IKE_KE_MLKEM512};
+  static const uint16_t addkes[] = {IKE_KE_MLKEM768, IKE_KE_MLKEM1024, IKE_KE_MLKEM512, 0};
+  bs *t = NULL;
+  int n = 0;
+  const int total = 2 + 3 + (aead ? 0 : 3) + 11 + (addke ? 4 : 0);
+
+  bs_new_size(&t, 512);
+  ikeAppendTransform(t, ++n == total, 1, aead ? 20 : 12, 256); /* AES-GCM-16 or AES-CBC */
+  ikeAppendTransform(t, ++n == total, 1, aead ? 20 : 12, 128);
+  for (int i = 0; i < 3; i++)
+    ikeAppendTransform(t, ++n == total, 2, prfs[i], 0);
+  for (int i = 0; !aead && i < 3; i++)
+    ikeAppendTransform(t, ++n == total, 3, integs[i], 0);
+  for (int i = 0; i < 11; i++)
+    ikeAppendTransform(t, ++n == total, 4, kes[i], 0);
+  for (int i = 0; addke && i < 4; i++)
+    ikeAppendTransform(t, ++n == total, 6, addkes[i], 0); /* ADDKE1, RFC 9370 */
+
+  bs_append_bytes(out, (unsigned char []) {last ? 0 : 2, 0}, 2);
+  bs_append_ushort(out, 8 + bs_get_len(t));
+  bs_append_bytes(out, (unsigned char []) {(unsigned char)number, 1 /* IKE */, 0 /* no SPI */, (unsigned char)total}, 4);
+  bs_append_bs(out, t);
+  bs_free(&t);
+}
+
+static void ikeAppendNotify(bs *body, uint16_t type, const unsigned char *data, size_t len) {
+  bs_append_bytes(body, (unsigned char []) {0, 0}, 2); /* No protocol, no SPI. */
+  bs_append_ushort(body, type);
+  if (len)
+    bs_append_bytes(body, (unsigned char *)data, len);
+}
+
+/* Builds an IKE_SA_INIT request.  Returns NULL if the key share for 'method' can't be made. */
+static bs *ikeMakeRequest(const unsigned char spi[8], uint16_t method, const struct pqc_ike_reply *cookie) {
+  bs *msg = NULL, *body = NULL;
+  int first = 33; /* SA */
+
+  bs_new_size(&msg, 4096);
+  bs_append_bytes(msg, (unsigned char *)spi, 8);
+  bs_append_bytes(msg, (unsigned char []) {0, 0, 0, 0, 0, 0, 0, 0}, 8);
+  if (cookie != NULL && cookie->cookie_len)
+    first = 41;
+  /* Next payload, version 2.0, IKE_SA_INIT, initiator; message ID 0; the length is set at the end. */
+  bs_append_bytes(msg, (unsigned char []) {(unsigned char)first, 0x20, 34, 0x08, 0, 0, 0, 0, 0, 0, 0, 0}, 12);
+
+  if (first == 41) {
+    bs_new(&body);
+    ikeAppendNotify(body, IKE_NOTIFY_COOKIE, cookie->cookie, cookie->cookie_len);
+    ikeAppendPayload(msg, 33, body);
+    bs_free(&body);
+  }
+
+  bs_new_size(&body, 2048);
+  ikeAppendProposal(body, 1, false, true, true);
+  ikeAppendProposal(body, 2, false, false, true);
+  ikeAppendProposal(body, 3, false, true, false);
+  ikeAppendProposal(body, 4, true, false, false);
+  ikeAppendPayload(msg, 34, body); /* Then KE */
+  bs_free(&body);
+
+  bs_new_size(&body, 2048);
+  bs_append_ushort(body, method);
+  bs_append_ushort(body, 0);
+  if (!ikeAppendKeyData(body, method)) {
+    bs_free(&body);
+    bs_free(&msg);
+    return NULL;
+  }
+  ikeAppendPayload(msg, 40, body); /* Then Nonce */
+  bs_free(&body);
+
+  unsigned char nonce[32];
+  if (RAND_bytes(nonce, sizeof(nonce)) != 1) {
+    bs_free(&msg);
+    return NULL;
+  }
+  bs_new(&body);
+  bs_append_bytes(body, nonce, sizeof(nonce));
+  ikeAppendPayload(msg, 41, body);
+  bs_free(&body);
+
+  bs_new(&body);
+  ikeAppendNotify(body, IKE_NOTIFY_INTERMEDIATE_EXCHANGE_SUPPORTED, NULL, 0);
+  ikeAppendPayload(msg, 41, body);
+  bs_free(&body);
+
+  bs_new(&body);
+  ikeAppendNotify(body, 16430 /* IKEV2_FRAGMENTATION_SUPPORTED, RFC 7383 */, NULL, 0);
+  ikeAppendPayload(msg, 0, body);
+  bs_free(&body);
+
+  size_t len = bs_get_len(msg);
+  for (int i = 0; i < 4; i++)
+    bs_set_byte(msg, 24 + i, (unsigned char)(len >> (24 - 8 * i)));
+  return msg;
+}
+
+/* Sends a request and waits for the response with the same SPI.  Returns 1 with 'reply' filled in, or 0 if nothing usable came. */
+static int ikeExchange(struct sslCheckOptions *options, const bs *request, const unsigned char spi[8], struct pqc_ike_reply *out) {
+  static unsigned char buf[65536];
+  struct pqc_ike_reply reply_buf, *reply = &reply_buf;
+  int family = options->h_addrtype;
+  int s = socket(family, SOCK_DGRAM, 0);
+  int ok = false;
+  if (s < 0)
+    return false;
+#ifdef _WIN32
+  DWORD timeout = 3000;
+#else
+  struct timeval timeout = {3, 0};
+#endif
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&timeout, sizeof(timeout));
+  if (family == AF_INET6 ? connect(s, (struct sockaddr *)&options->serverAddress6, sizeof(options->serverAddress6)) != 0
+                         : connect(s, (struct sockaddr *)&options->serverAddress, sizeof(options->serverAddress)) != 0)
+    goto done;
+
+  for (int attempt = 0; attempt < 3 && !ok; attempt++) {
+    if (send(s, (const char *)bs_get_bytes((bs *)request), bs_get_len((bs *)request), 0) <= 0)
+      goto done;
+    const time_t deadline = time(NULL) + 3;
+    while (!ok && time(NULL) <= deadline) {
+      int n = (int)recv(s, (char *)buf, sizeof(buf), 0);
+      if (n <= 0)
+        break;
+      /* Anything else that arrives is ignored: only a response to this request counts. */
+      ok = pqc_ike_parse_response(buf, (size_t)n, spi, reply);
+    }
+  }
+ done:
+  close(s);
+  if (ok)
+    *out = *reply;
+  return ok;
+}
+
+static void ikePrintTransform(struct sslCheckOptions *options, struct json *json, const char *title, const char *key, int type, uint16_t id, int bits) {
+  const char *name = pqc_ike_transform_name(type, id);
+  char text[48];
+  if (bits)
+    snprintf(text, sizeof(text), "%s-%d", name, bits);
+  else
+    snprintf(text, sizeof(text), "%s", name);
+  int pq = (type == 4 || type >= 6) && (id == IKE_KE_MLKEM512 || id == IKE_KE_MLKEM768 || id == IKE_KE_MLKEM1024);
+  printf("  %-28s %s%s%s (%u)\n", title, pq ? COL_GREEN : "", text, RESET, id);
+  printf_xml("   <ike-transform type=\"%s\" id=\"%u\" name=\"%s\" />\n", key, id, text);
+  json_add_string(json, key, text);
+}
+
+/* Assesses the post-quantum key exchange of an IKEv2 responder (IPsec VPN). */
+int testIKE(struct sslCheckOptions *options) {
+  struct pqc_report *report = calloc(1, sizeof(*report));
+  struct pqc_ike_reply reply;
+  struct addrinfo hints = {0}, *found = NULL;
+  int answered = false;
+
+  if (report == NULL) {
+    fprintf(stderr, "Failed to allocate memory for the IKEv2 assessment.\n");
+    exit(-1);
+  }
+  memset(&reply, 0, sizeof(reply));
+  printf("Testing IKEv2 responder %s%s%s on UDP port %s%d%s\n\n", COL_GREEN, options->host, RESET, COL_GREEN, options->port, RESET);
+  if (options->xmlOutput) {
+    fprintf(options->xmlOutput, " <iketest host=\"");
+    pqcXmlText(options->xmlOutput, options->host);
+    fprintf(options->xmlOutput, "\" port=\"%d\">\n", options->port);
+  }
+
+  hints.ai_socktype = SOCK_DGRAM;
+  hints.ai_family = options->ipv4 && options->ipv6 ? AF_UNSPEC : options->ipv4 ? AF_INET : AF_INET6;
+  int resolved = getaddrinfo(options->host, NULL, &hints, &found) == 0;
+  if (!resolved)
+    printf_error("Could not resolve hostname %s.", options->host);
+
+  for (struct addrinfo *ai = found; ai != NULL && !answered; ai = ai->ai_next) {
+    if (ai->ai_family == AF_INET) {
+      memcpy(&options->serverAddress, ai->ai_addr, sizeof(options->serverAddress));
+      options->serverAddress.sin_port = htons(options->port);
+      inet_ntop(AF_INET, &options->serverAddress.sin_addr, options->addrstr, sizeof(options->addrstr));
+    } else if (ai->ai_family == AF_INET6) {
+      memcpy(&options->serverAddress6, ai->ai_addr, sizeof(options->serverAddress6));
+      options->serverAddress6.sin6_port = htons(options->port);
+      inet_ntop(AF_INET6, &options->serverAddress6.sin6_addr, options->addrstr, sizeof(options->addrstr));
+    } else
+      continue;
+    options->h_addrtype = ai->ai_family;
+
+    unsigned char spi[8];
+    if (RAND_bytes(spi, sizeof(spi)) != 1)
+      break;
+    uint16_t method = 31; /* Curve25519 */
+    struct pqc_ike_reply cookie;
+    memset(&cookie, 0, sizeof(cookie));
+    /* A responder may first ask for a cookie, and then for a key share of another group (RFC 7296, section 2.6 and 1.2). */
+    for (int round = 0; round < 4; round++) {
+      bs *request = ikeMakeRequest(spi, method, &cookie);
+      if (request == NULL)
+        break;
+      int got = ikeExchange(options, request, spi, &reply);
+      bs_free(&request);
+      if (!got) {
+        /* Keep the last valid reply, which asked for a cookie or another group: no proposal was chosen. */
+        reply.has_sa = false;
+        break;
+      }
+      answered = true;
+      if (!reply.has_sa && reply.cookie_len && round == 0)
+        cookie = reply;
+      else if (!reply.has_sa && reply.error == IKE_NOTIFY_INVALID_KE_PAYLOAD && reply.invalid_ke_group != method && reply.invalid_ke_group != 0)
+        method = reply.invalid_ke_group;
+      else
+        break;
+    }
+  }
+  if (found != NULL)
+    freeaddrinfo(found);
+
+  struct json *json = json_add_object(options->json, "ike");
+  if (!answered) {
+    if (resolved)
+      printf_error("%s:%d did not answer IKEv2 on UDP.", options->host, options->port);
+    json_add_string(json, "verdict", pqc_verdict_id(PQC_INCONCLUSIVE));
+    printf_xml("  <ike verdict=\"%s\" />\n </iketest>\n", pqc_verdict_id(PQC_INCONCLUSIVE));
+    if (options->gate != NULL && (options->gate->unreachable || (options->gate->verdicts & (1u << PQC_INCONCLUSIVE))))
+      gateFailed(options, "no IKEv2 answer");
+    FREE(report);
+    return false;
+  }
+  json_add_bool(options->json, "connected", true);
+  printf("%sAnswered from %s%s\n\n", COL_GREEN, options->addrstr, RESET);
+
+  pqc_ike_assess(&reply, report);
+  printf("  %sIKEv2 Post-Quantum Readiness:%s\n", COL_BLUE, RESET);
+  printf_xml("  <ike verdict=\"%s\" intermediate=\"%d\">\n", pqc_verdict_id(report->verdict), reply.intermediate);
+  json_add_string(json, "verdict", pqc_verdict_id(report->verdict));
+  json_add_bool(json, "intermediate", reply.intermediate);
+  if (reply.has_sa) {
+    printf("Chosen proposal:\n");
+    ikePrintTransform(options, json, "Encryption", "encryption", 1, reply.encr, reply.encr_bits);
+    ikePrintTransform(options, json, "PRF", "prf", 2, reply.prf, 0);
+    if (reply.integ)
+      ikePrintTransform(options, json, "Integrity", "integrity", 3, reply.integ, 0);
+    ikePrintTransform(options, json, "Key exchange", "key_exchange", 4, reply.ke, 0);
+    json_add_array(json, "additional_key_exchanges");
+    for (int i = 0; i < IKE_ADDKE_MAX; i++)
+      if (reply.addke[i]) {
+        char title[32], key[16];
+        snprintf(title, sizeof(title), "Additional key exchange %d", i + 1);
+        snprintf(key, sizeof(key), "addke%d", i + 1);
+        printf("  %-28s %s%s%s (%u)\n", title, COL_GREEN, pqc_ike_transform_name(6 + i, reply.addke[i]), RESET, reply.addke[i]);
+        printf_xml("   <ike-transform type=\"%s\" id=\"%u\" name=\"%s\" />\n", key, reply.addke[i], pqc_ike_transform_name(6 + i, reply.addke[i]));
+        struct json *a = json_add_item(json, "additional_key_exchanges");
+        json_add_int(a, "number", i + 1);
+        json_add_string(a, "name", pqc_ike_transform_name(6 + i, reply.addke[i]));
+      }
+  }
+  printf("IKE_INTERMEDIATE (needed for additional key exchanges): %s\n", reply.intermediate ? "supported" : "not announced");
+  pqcPrintFindings(options, json, report);
+
+  static const char *summaries[] = {
+    "Inconclusive", "Not ready: no post-quantum key exchange", "Action required",
+    "Key exchange is post-quantum; authentication was not tested", "Post-quantum"};
+  const char *color = report->verdict == PQC_NOT_READY ? COL_RED : report->verdict == PQC_INCONCLUSIVE ? COL_YELLOW : COL_GREEN;
+  printf("\nVerdict: %s%s%s\n\n", color, summaries[report->verdict], RESET);
+  json_add_string(json, "summary", summaries[report->verdict]);
+  printf_xml("  </ike>\n </iketest>\n");
+
+  if (options->gate != NULL) {
+    struct pqc_gate gate = *options->gate;
+    char why[1024];
+    gate.n_profiles = 0; /* Guidance ids are about TLS. */
+    gate.overdue = 0;
+    if (pqc_gate_check(&gate, report, why, sizeof(why)))
+      gateFailed(options, why);
+  }
   FREE(report);
   return true;
 }

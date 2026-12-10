@@ -425,6 +425,75 @@ else
 fi
 kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
 
+# Malformed hybrid key shares, the origin server behind a CDN, and a policy's deadlines.
+NAME="share checks, --origin and --policy"
+ARGS="--policy=us-federal --origin=127.0.0.1 --fail-on=overdue" scan "$NAME" "$DIR/p384-root.crt" $(chain p384)
+expect_exit 0
+expect '<pqc-share-check case="bad-mlkem-key" reply="refused" alert="illegal_parameter"' 'id="hybrid-share-validation" severity="pass"' \
+  '<pqc-origin ip="127.0.0.1" answered="1" group="X25519MLKEM768"' 'id="origin-pq-key-exchange" severity="pass"' \
+  '<pqc-policy id="us-federal"' '<requirement profile="nist-key-establishment" when="by 31 December 2030" status="met"' \
+  '<requirement profile="nist-signatures" when="by 31 December 2031" status="due"' 'id="policy-deadline" severity="info"'
+refuse 'reply="accepted"'
+
+NAME="origin without post-quantum"
+# The CDN edge on 127.0.0.1 has X25519MLKEM768; the origin on ::1, the same port, does not.
+PORT=$((PORT + 1))
+$OPENSSL s_server -4 -accept "127.0.0.1:$PORT" -quiet $(chain p384) >/dev/null 2>&1 & SERVER=$!
+$OPENSSL s_server -6 -accept "[::1]:$PORT" -quiet $(chain p384) -groups X25519:P-384 >/dev/null 2>&1 & EXTRA=$!
+for _ in $(seq 50); do $OPENSSL s_client -connect "127.0.0.1:$PORT" </dev/null 2>&1 | grep -q '^CONNECTED' && break; sleep 0.1; done
+run "$DIR/p384-root.crt" --sni-name=localhost --origin=::1 "127.0.0.1:$PORT"
+kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+expect '<pqc-origin ip="::1" answered="1" group="x25519"' 'id="origin-pq-key-exchange" severity="fail"' '<pqc verdict="action-required"'
+
+NAME="malformed hybrid key shares accepted"
+PORT=$((PORT + 1))
+python3 tests/lax_tls_server.py "$PORT" & EXTRA=$!
+sleep 0.5
+run none --timeout=2 "127.0.0.1:$PORT"
+kill $EXTRA 2>/dev/null; wait $EXTRA 2>/dev/null; EXTRA=
+expect '<pqc-share-check case="bad-mlkem-key" reply="accepted"' '<pqc-share-check case="zero-x25519" reply="accepted"' 'id="hybrid-share-validation" severity="fail"'
+
+# IKEv2 responders (UDP).
+for mode in pq classical cookie none garbage partial; do
+  NAME="IKEv2 $mode"
+  PORT=$((PORT + 1))
+  python3 tests/ike_responder.py "$PORT" "$mode" & EXTRA=$!
+  sleep 0.5
+  run none --ike --fail-on=unreachable "127.0.0.1:$PORT"
+  kill $EXTRA 2>/dev/null; wait $EXTRA 2>/dev/null; EXTRA=
+  case $mode in
+    pq|cookie) expect_exit 0; expect '<ike verdict="key-exchange-ready" intermediate="1"' 'type="addke1" id="36" name="ML-KEM-768"' 'id="ike-pq-key-exchange" severity="pass"' ;;
+    classical) expect_exit 0; expect '<ike verdict="not-ready" intermediate="0"' 'type="key_exchange" id="19" name="ECP-256"' 'id="ike-pq-key-exchange" severity="fail"' ;;
+    none) expect_exit 0; expect '<ike verdict="inconclusive"' 'id="ike-no-proposal" severity="warn"' ;;
+    garbage) expect_exit 3; expect '<ike verdict="inconclusive" />' ;;
+    partial) expect_exit 0; expect '<ike verdict="inconclusive"' 'asked for key exchange ECP-256'; refuse 'severity="pass"' ;;
+  esac
+done
+
+NAME="ike:// targets, --cbom and --sarif"
+PORT=$((PORT + 1)); IKE_PQ=$PORT; PORT=$((PORT + 1)); IKE_CLASSICAL=$PORT
+python3 tests/ike_responder.py "$IKE_PQ" pq & SERVER=$!
+python3 tests/ike_responder.py "$IKE_CLASSICAL" classical & EXTRA=$!
+sleep 0.5
+printf 'ike://127.0.0.1:%s\nike://127.0.0.1:%s\n' "$IKE_PQ" "$IKE_CLASSICAL" > "$DIR/ike-targets"
+run none --targets="$DIR/ike-targets" --cbom="$DIR/ike.cdx.json" --sarif="$DIR/ike.sarif"
+kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+if python3 tests/check_export.py "$DIR/ike.cdx.json" "$DIR/ike.sarif" > "$DIR/export.txt"; then
+  for want in "protocol ike 2.0 protocol:127.0.0.1:$IKE_PQ:IKEv2" "algorithm ML-KEM-768 kem 3 768" "algorithm Curve25519 key-agree 0" \
+              "algorithm AES-GCM-16-256 ae" "result ike-pq-key-exchange error ike://127.0.0.1:$IKE_CLASSICAL"; do
+    grep -qF -- "$want" "$DIR/export.txt" || { echo "FAILED $NAME: expected $want"; sed 's/^/    /' "$DIR/export.txt"; failures=$((failures + 1)); }
+  done
+else
+  echo "FAILED $NAME:"; sed 's/^/    /' "$DIR/export.txt"; failures=$((failures + 1))
+fi
+
+for bad in "--origin=127.0.0.1 localhost:1" "--pqc --policy=nope localhost:1" "--policy=nist localhost:1" "--ssh --ike localhost:1" \
+           "--ike --fail-on=overdue localhost:1" "--pqc --origin=a;b localhost:1"; do
+  NAME="refused: $bad"
+  "$SSLSCAN" $bad > "$DIR/out.txt" 2>&1
+  [ $? = 1 ] || { echo "FAILED $NAME"; cat "$DIR/out.txt"; failures=$((failures + 1)); }
+done
+
 NAME="--fail-on when no host is tested"
 "$SSLSCAN" --pqc --fail-on=unreachable --targets="$DIR/no-such-file" > "$DIR/out.txt" 2>&1
 [ $? = 3 ] && grep -q 'no host was tested' "$DIR/out.txt" || { echo "FAILED $NAME"; cat "$DIR/out.txt"; failures=$((failures + 1)); }

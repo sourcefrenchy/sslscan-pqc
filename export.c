@@ -528,6 +528,74 @@ static void add_ssh(struct exporter *e, const char *endpoint, const struct json 
   add_property(c, "sslscan:pqc-verdict", json_string(json_member(ssh, "verdict")));
 }
 
+/* An IKEv2 transform, by the role it has in the chosen proposal. */
+static struct algorithm ike_algorithm(const char *role, const char *name) {
+  struct algorithm a = UNKNOWN_ALGORITHM;
+  if (strcmp(role, "key_exchange") == 0 || strcmp(role, "additional_key_exchange") == 0) {
+    static const char *const sizes[] = {"512", "768", "1024"};
+    static const int levels[] = {1, 3, 5};
+    for (size_t i = 0; i < COUNT(sizes); i++)
+      if (strncmp(name, "ML-KEM-", 7) == 0 && strcmp(name + 7, sizes[i]) == 0)
+        return (struct algorithm){"kem", sizes[i], NULL, NULL, NULL, levels[i], -1, {"keygen", "encapsulate", "decapsulate"}};
+    a = (struct algorithm){"key-agree", NULL, NULL, NULL, NULL, 0, -1, {"keygen", "keyderive", NULL}};
+    a.curve = strcmp(name, "Curve25519") == 0 ? "x25519" : strcmp(name, "Curve448") == 0 ? "x448" : strcmp(name, "ECP-256") == 0 ? "secp256r1" :
+              strcmp(name, "ECP-384") == 0 ? "secp384r1" : strcmp(name, "ECP-521") == 0 ? "secp521r1" : NULL;
+  } else if (strcmp(role, "encryption") == 0) {
+    a.functions[0] = "encrypt";
+    a.functions[1] = "decrypt";
+    if (strstr(name, "GCM") || strstr(name, "CCM") || strstr(name, "POLY1305"))
+      a.primitive = "ae";
+    else if (strstr(name, "CBC") || strstr(name, "CTR")) {
+      a.primitive = "block-cipher";
+      a.mode = strstr(name, "CBC") ? "cbc" : "ctr";
+    }
+  } else if (strcmp(role, "prf") == 0 || strcmp(role, "integrity") == 0) {
+    a.primitive = "mac";
+    a.functions[0] = "tag";
+  }
+  return a;
+}
+
+static void add_ike(struct exporter *e, const char *endpoint, const struct json *ike) {
+  static const char *const roles[] = {"encryption", "prf", "integrity", "key_exchange"};
+  char ref[512], alg[256];
+
+  if (json_member(ike, "key_exchange") == NULL) /* No proposal was chosen. */
+    return;
+  snprintf(ref, sizeof(ref) - 8, "protocol:%s:IKEv2", endpoint);
+  unique_ref(e, ref, sizeof(ref));
+  struct json *c = json_add_object(e->components, NULL);
+  json_add_string(c, "type", "cryptographic-asset");
+  json_add_string(c, "bom-ref", ref);
+  json_add_string(c, "name", "IKEv2");
+  struct json *cp = json_add_object(c, "cryptoProperties");
+  json_add_string(cp, "assetType", "protocol");
+  struct json *pp = json_add_object(cp, "protocolProperties");
+  json_add_string(pp, "type", "ike");
+  json_add_string(pp, "version", "2.0");
+  struct json *crypto_refs = json_add_array(pp, "cryptoRefArray");
+
+  for (size_t i = 0; i < COUNT(roles); i++) {
+    const char *name = json_string(json_member(ike, roles[i]));
+    if (name == NULL)
+      continue;
+    struct algorithm a = ike_algorithm(roles[i], name);
+    add_algorithm(e, roles[i][0] == 'k' ? "ike-kex" : "ike", name, &a, alg, sizeof(alg));
+    json_add_string(crypto_refs, NULL, alg);
+  }
+  for (const struct json *n = json_first(json_member(ike, "additional_key_exchanges")); n; n = json_next(n)) {
+    const char *name = json_string(json_member(n, "name"));
+    if (name == NULL || strcmp(name, "NONE") == 0)
+      continue;
+    struct algorithm a = ike_algorithm("additional_key_exchange", name);
+    add_algorithm(e, "ike-kex", name, &a, alg, sizeof(alg));
+    json_add_string(crypto_refs, NULL, alg);
+  }
+
+  add_property(c, "sslscan:endpoint", endpoint);
+  add_property(c, "sslscan:pqc-verdict", json_string(json_member(ike, "verdict")));
+}
+
 /* SARIF: every WARN and FAIL finding becomes a result. */
 static void add_findings(struct exporter *e, const char *endpoint, const char *uri, const struct json *findings, const char *protocol) {
   for (const struct json *f = json_first(findings); f; f = json_next(f)) {
@@ -575,7 +643,7 @@ static void add_findings(struct exporter *e, const char *endpoint, const char *u
 void export_host(struct exporter *e, const struct json *host) {
   const char *name = json_string(json_member(host, "host"));
   long port = json_int(json_member(host, "port"), 0);
-  const struct json *ssh = json_member(host, "ssh");
+  const struct json *ssh = json_member(host, "ssh"), *ike = json_member(host, "ike");
   char endpoint[400], uri[420];
 
   if (e == NULL || name == NULL || !json_true(json_member(host, "connected")))
@@ -583,9 +651,12 @@ void export_host(struct exporter *e, const struct json *host) {
   /* An IPv6 address needs brackets before the port. */
   int v6 = strchr(name, ':') != NULL && name[0] != '[';
   snprintf(endpoint, sizeof(endpoint), "%s%s%s:%ld", v6 ? "[" : "", name, v6 ? "]" : "", port);
-  snprintf(uri, sizeof(uri), "%s://%s%s", ssh ? "ssh" : "https", endpoint, ssh ? "" : "/");
+  snprintf(uri, sizeof(uri), "%s://%s%s", ssh ? "ssh" : ike ? "ike" : "https", endpoint, ssh || ike ? "" : "/");
 
-  if (ssh) {
+  if (ike) {
+    add_ike(e, endpoint, ike);
+    add_findings(e, endpoint, uri, json_member(ike, "findings"), "ike");
+  } else if (ssh) {
     add_ssh(e, endpoint, ssh);
     add_findings(e, endpoint, uri, json_member(ssh, "findings"), "ssh");
   } else {

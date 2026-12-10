@@ -36,19 +36,45 @@ Traffic recorded today can be decrypted later, so key exchange comes first. This
 
 It also reports separately on published guidance: NCSC's post-quantum TLS profiles, hybrid key exchange as wanted by the EU, Germany's BSI and France's ANSSI, what Australia's ISM will still approve after 2030, NIST's approved post-quantum key establishment and signatures, Chrome's 15 March 2027 P-256 CA change, and NSA's CNSA 1.0 and CNSA 2.0. They differ: `X25519MLKEM768` meets NCSC's and NIST's, for example, but not CNSA 2.0, which needs pure ML-KEM-1024 and ML-DSA-87. Hybrids such as `SecP384r1MLKEM1024` don't count for CNSA 2.0 either: its [TLS profile](https://datatracker.ietf.org/doc/draft-becker-cnsa2-tls-profile/) (section 7.2.1) requires the server to choose `MLKEM1024` and to accept no other group. The NIST results are about algorithms only; a scan can't tell whether the server uses a FIPS 140 validated module.
 
+### Deadlines
+
+`--policy` picks whose deadlines the scan reports, as a `policy-deadline` finding and a "Deadlines" section: INFO while a requirement is more than a year away, WARN within a year, FAIL once it has passed (which also makes the verdict `action-required`). The guidance results above are the same whatever the policy.
+
+| `--policy=` | Requirement | Due |
+|---|---|---|
+| `nist` (default) | NIST post-quantum key establishment and signatures ([NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/ipd)) | end of 2035 |
+| `us-federal` | the same, for high-value federal systems ([EO 14412](https://www.federalregister.gov/documents/2026/06/25/2026-12909/securing-the-nation-against-advanced-cryptographic-attacks)) | key establishment by 31 Dec 2030, signatures by 31 Dec 2031 |
+| `cnsa2` | CNSA 2.0, for new National Security Systems | 1 Jan 2027 |
+| `uk-ncsc` | NCSC post-quantum key exchange, for the highest-priority systems | 2031 |
+| `eu` | hybrid key exchange, for high-risk systems (EU coordinated roadmap) | end of 2030 |
+| `asd` | Australia's ISM after 2030 | end of 2030 |
+| `chrome` | no P-256 CA key in the chain | 15 Mar 2027 |
+
+`nist` is the default because it applies everywhere and asks for nothing that browsers and servers can't use today. `cnsa2` would fail nearly every public site, since no browser offers ML-KEM-1024 or accepts ML-DSA-87 certificates. `--fail-on=overdue` fails the run when a deadline has passed.
+
+### Behind a CDN
+
+A CDN can give visitors post-quantum key exchange while its own connection to your server stays classical. `--origin` makes a browser's offer to the origin server too, with the same SNI name, and compares:
+
+    ./sslscan --pqc --origin=203.0.113.10 www.example.com
+
+The finding `origin-pq-key-exchange` is a FAIL if the origin has no post-quantum key exchange. Many origins only accept the CDN's addresses: scan from one they allow. When a CDN answers without `--origin`, the `platform` finding suggests it.
+
 For CNSA, the scanner connects as a CNSA client would, with CNSA algorithms first and others after them, and judges what the server picks. Having the right algorithms enabled is not enough: OpenSSL's default group order, for example, picks X25519 even when the client prefers P-384. `docs/pqc-status-2026-12-08.md` lists which NSA and NIST rules are checked and which can't be.
 
 It also checks:
 
 * whether the server can be reached at all with the large first message that browsers now send;
+* whether it rejects malformed `X25519MLKEM768` key shares: an ML-KEM key with a coefficient out of range, a share one byte short, and an all-zero X25519 key. [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html) and RFC 8446 have the server abort the handshake; a server that answers with a ServerHello instead is a FAIL (`hybrid-share-validation`);
+* how long the certificate is valid, against the CA/Browser Forum's limits (200 days now, 100 from 15 March 2027, 47 from 15 March 2029). Automated renewal is how a site will move to post-quantum certificates;
 * up to 8 addresses of the name, since they can be different servers;
 * P-384 key exchange and Extended Master Secret on TLSv1.2;
 * broken ciphers, RSA and DHE key exchange on TLSv1.2, and certificates with SHA-1 or short RSA keys;
 * the HTTP `Server` header and a few CDN headers, to show where a change has to be made. This sends one `HEAD /` request, only on port 443 or if the server says it speaks HTTP.
 
-A scan makes about 40 connections, more if the server doesn't answer or the name has several addresses.
+A scan makes about 45 connections, more if the server doesn't answer or the name has several addresses.
 
-Limits: only TLS over TCP and SSH are checked (not QUIC, IPsec or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle, such as your private CA's. A certificate chain only counts if the server proves it holds the key, and only expiry dates are overlooked when following it to its root; a server that requires a client certificate on TLSv1.2 with RSA key exchange never proves this, so no chain is shown. Group and algorithm support is taken from what the server announces, so a server that claims support it lacks can't be caught.
+Limits: only TLS over TCP, SSH, and the IKEv2 key exchange of IPsec VPNs are checked (not QUIC, IPsec authentication or code signing), Merkle Tree Certificates are not detected, and servers that share one address behind a load balancer can't be told apart. Roots come from OpenSSL's trust store, which can differ from Chrome's; set `SSL_CERT_FILE` to use another bundle, such as your private CA's. A certificate chain only counts if the server proves it holds the key, and only expiry dates are overlooked when following it to its root; a server that requires a client certificate on TLSv1.2 with RSA key exchange never proves this, so no chain is shown. Group and algorithm support is taken from what the server announces, so a server that claims support it lacks can't be caught.
 
 ### SSH
 
@@ -66,13 +92,22 @@ Limits: only TLS over TCP and SSH are checked (not QUIC, IPsec or code signing),
 
 It also flags SHA-1 and 1024-bit key exchange, `ssh-rsa` and `ssh-dss` host keys, and OpenSSH older than 9.9 (from the version it announces; distributions sometimes backport ML-KEM). ML-DSA host keys (`ssh-mldsa-44`, `ssh-mldsa-65`, `ssh-mldsa-87`, `ssh-mldsa44-ed25519`, `ssh-mldsa87-p384`) are recognised, but they are still Internet-Drafts. Only these exact names count as post-quantum, for host keys and key exchange alike. The verdicts are the same as for TLS, with host keys in place of certificates. Which method a client ends up with depends on the client's own list: OpenSSH 10.0 and later put `mlkem768x25519-sha256` first, but vendors can change that.
 
+### IKEv2 (IPsec VPNs)
+
+    ./sslscan --ike vpn.example.com
+    ./sslscan --targets=servers.txt --sarif=findings.sarif    # with ike://host lines
+
+`--ike` sends an IKE_SA_INIT request to UDP port 500 and reads which proposal the responder chooses. It offers AES-GCM and AES-CBC with SHA-2, Curve25519, the NIST curves and MODP-2048 to 4096, and ML-KEM-512, 768 and 1024, both as the main key exchange and as an additional one ([RFC 9370](https://www.rfc-editor.org/rfc/rfc9370.html), with IANA's IDs from [draft-ietf-ipsecme-ikev2-mlkem](https://datatracker.ietf.org/doc/draft-ietf-ipsecme-ikev2-mlkem/)). It follows a COOKIE request and a request for another group, and goes no further: no authentication, nothing is set up. In a `--targets` file, a line `ike://host[:port]` does this for one host.
+
+The finding `ike-pq-key-exchange` is a PASS when ML-KEM is negotiated and a FAIL otherwise; the verdict is `key-exchange-ready` or `not-ready` (authentication is not tested). If the responder chooses none of the proposals, the result is `inconclusive`. Many VPN gateways only answer configured peers, or rate-limit; a host that never answers is reported as unreachable. With strongSwan 6, a proposal such as `aes256gcm16-prfsha384-x25519-ke1_mlkem768` adds ML-KEM.
+
 ### Use in CI
 
 `--fail-on` sets exit code 3 when a host meets any of the listed conditions, and prints why on stderr:
 
     ./sslscan --pqc --fail-on=not-ready,inconclusive,p256-ca --targets=hosts.txt
 
-The conditions are `unreachable`; and with `--pqc` or `--ssh` a verdict (`not-ready`, `action-required` for that or worse, `not-post-quantum`, `inconclusive`), `fail` or `warn` for any finding that severe, a guidance id such as `cnsa-2.0` or `eu-acm-3.0` (TLS only; an unknown result counts as not met), or a finding id such as `p256-ca`, which fails whenever that finding is reported as anything but a pass (some, such as `pq-authentication`, are only INFO). Finding ids apply to their own protocol: `ssh-*` ids to SSH servers, the others to TLS. `inconclusive` also covers hosts that can't be reached, and a run that tests no host at all always exits with 3. Exit code 1 means the command itself was wrong.
+The conditions are `unreachable`; and with `--pqc`, `--ssh` or `--ike` a verdict (`not-ready`, `action-required` for that or worse, `not-post-quantum`, `inconclusive`), `fail` or `warn` for any finding that severe, a guidance id such as `cnsa-2.0` or `eu-acm-3.0` (TLS only; an unknown result counts as not met), or `overdue` when a `--policy` deadline has passed (TLS only), or a finding id such as `p256-ca`, which fails whenever that finding is reported as anything but a pass (some, such as `pq-authentication`, are only INFO). Finding ids apply to their own protocol: `ssh-*` ids to SSH servers, `ike-*` ids to IKEv2 responders, the others to TLS. `inconclusive` also covers hosts that can't be reached, and a run that tests no host at all always exits with 3. Exit code 1 means the command itself was wrong.
 
 ### JSON output
 
@@ -96,9 +131,9 @@ The conditions are `unreachable`; and with `--pqc` or `--ssh` a verdict (`not-re
 
     ./sslscan --pqc --targets=hosts.txt --cbom=inventory.cdx.json --sarif=findings.sarif
 
-`--cbom=<file>` writes a [CycloneDX 1.6](https://cyclonedx.org/docs/1.6/json/) cryptography bill of materials: one protocol component for each TLS version or SSH server, with its cipher suites, and the key exchange groups, signature schemes, certificates and SSH algorithms it accepts. Each algorithm has its primitive and, where it has one, its NIST post-quantum security category (`nistQuantumSecurityLevel`: 0 for classical, 3 for ML-KEM-768, 5 for ML-KEM-1024 or ML-DSA-87). It works for normal scans too; with `--pqc` the groups and certificate chains come from the post-quantum checks.
+`--cbom=<file>` writes a [CycloneDX 1.6](https://cyclonedx.org/docs/1.6/json/) cryptography bill of materials: one protocol component for each TLS version, SSH server or IKEv2 responder, with its cipher suites, and the key exchange groups, signature schemes, certificates and SSH algorithms it accepts. Each algorithm has its primitive and, where it has one, its NIST post-quantum security category (`nistQuantumSecurityLevel`: 0 for classical, 3 for ML-KEM-768, 5 for ML-KEM-1024 or ML-DSA-87). It works for normal scans too; with `--pqc` the groups and certificate chains come from the post-quantum checks.
 
-`--sarif=<file>` writes the FAIL findings as errors and the WARN ones as warnings in a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) log, one rule for each finding id. It needs `--pqc` or `--ssh`. Each result points at the endpoint (`https://host:port/` or `ssh://host:port`), not at a file, so tools that place results on source lines may show them without a location. Hosts that can't be reached are left out; use `--fail-on=unreachable` for those.
+`--sarif=<file>` writes the FAIL findings as errors and the WARN ones as warnings in a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) log, one rule for each finding id. It needs `--pqc`, `--ssh` or `--ike`. Each result points at the endpoint (`https://host:port/`, `ssh://host:port` or `ike://host:port`), not at a file, so tools that place results on source lines may show them without a location. Hosts that can't be reached are left out; use `--fail-on=unreachable` for those.
 
 Both accept `-` for stdout, if no other output uses it, and are written when the scan ends.
 
