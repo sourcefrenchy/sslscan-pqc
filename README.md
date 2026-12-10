@@ -2,13 +2,13 @@
 
 [![ci](https://github.com/sourcefrenchy/sslscan-pqc/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/sourcefrenchy/sslscan-pqc/actions/workflows/ci.yml)
 
-**A fork of [rbsec/sslscan](https://github.com/rbsec/sslscan) that adds post-quantum readiness checks.** The aim is only to extend sslscan in that direction and offer useful parts back. Everything else is the work of rbsec and the sslscan contributors, under the same licence.
+**A fork of [rbsec/sslscan](https://github.com/rbsec/sslscan) that adds post-quantum readiness checks.** It is maintained as a fork in its own right. Everything else is the work of rbsec and the sslscan contributors, under the same licence.
 
 | | |
 |---|---|
 | Forked on | 8 December 2026 |
 | Forked from | `master` at [`27a1663`](https://github.com/rbsec/sslscan/commit/27a166306f0b0a4fd6a1038df4e715b590782795) (4 December 2026), two commits after release 2.2.4 |
-| Branches | `master`: this work. `tls13-pq-detection`: one small fix, kept separate for upstream. Upstream itself is [rbsec/sslscan](https://github.com/rbsec/sslscan) |
+| Branch | `master` |
 
 ## Why now
 
