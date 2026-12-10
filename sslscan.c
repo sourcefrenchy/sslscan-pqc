@@ -2778,6 +2778,7 @@ static int ocsp_resp_cb(SSL *s, void *arg) {
         cst = single->certStatus;
         struct json *response = json_add_item(ocsp, "responses");
         json_add_string(response, "status", OCSP_cert_status_str(cst->type));
+        json_add_bool(response, "verified", false); // As stapled by the server: its signature is not checked.
         if (cst->type == V_OCSP_CERTSTATUS_REVOKED)
             jsonAddTime(response, "revoked", cst->value.revoked->revocationTime);
         jsonAddTime(response, "this_update", single->thisUpdate);
@@ -4042,8 +4043,11 @@ static void exportFinish(void) {
   options->exporter = NULL;
 }
 
+static int targets_tested = 0; /* For --fail-on: a run that tested nothing must not pass. */
+
 /* Connects to the current host and tests it. */
 static void testTarget(struct sslCheckOptions *options) {
+  targets_tested++;
   if (options->jsonOutput != NULL || options->exporter != NULL) {
     ASN1_TIME *now = X509_gmtime_adj(NULL, 0);
     options->json = json_new_object();
@@ -4819,13 +4823,21 @@ int main(int argc, char *argv[])
                                 options->ssh = options->ssh_all;
                                 if (strncmp(line, "ssh://", 6) == 0)
                                 {
-                                    memmove(line, line + 6, strlen(line) - 5);
+                                    memmove(line, line + 6, strlen(line + 6) + 1); // With its NUL, so no old bytes are left to read.
                                     options->ssh = true;
+                                    if (options->starttls_ftp || options->starttls_imap || options->starttls_irc || options->starttls_ldap || options->starttls_pop3 ||
+                                        options->starttls_smtp || options->starttls_mysql || options->starttls_xmpp || options->starttls_psql || options->rdp)
+                                    {
+                                        printf_error("Skipping ssh://%s: SSH can't be combined with --rdp or STARTTLS.", line);
+                                        readLine(targetsFile, line, sizeof(line));
+                                        continue;
+                                    }
                                 }
                                 // Get host...
                                 tempInt = 0;
                                 while ((line[tempInt] != 0) && (line[tempInt] != ':'))
                                     tempInt++;
+                                int hasPort = line[tempInt] == ':';
                                 line[tempInt] = 0;
                                 strncpy(options->host, line, sizeof(options->host) -1);
 
@@ -4834,14 +4846,14 @@ int main(int argc, char *argv[])
                                     strncpy(options->sniname, options->host, sizeof(options->host) -1);
                                 }
 
-                                // Get port (if it exists)...
+                                // Get port (if it exists)...  Only read past the host if a ':' was there.
                                 tempInt++;
-                                if (strlen(line + tempInt) > 0)
+                                if (hasPort && strlen(line + tempInt) > 0)
                                 {
                                     int port;
                                     port = atoi(line + tempInt);
                                     // Invalid port
-                                    if (port == 0)
+                                    if (port <= 0 || port > 65535)
                                     {
                                         printf_error("Invalid port specified.");
                                         exit(1);
@@ -4887,6 +4899,12 @@ int main(int argc, char *argv[])
     }
     jsonFinish();
     exportFinish(); /* Here too, not only from atexit: options lives on this stack. */
+
+    if (options->gate != NULL && targets_tested == 0 && (mode == mode_single || mode == mode_multiple))
+    {
+        fprintf(stderr, "--fail-on: no host was tested\n");
+        options->gate_failed = 1;
+    }
 
     return options->gate_failed ? 3 : 0;
 }
@@ -7336,12 +7354,20 @@ static STACK_OF(X509) *pqcBuildChainIgnoringTime(SSL_CTX *ctx, X509 *leaf, STACK
 
   if (store_ctx != NULL && X509_STORE_CTX_init(store_ctx, SSL_CTX_get_cert_store(ctx), leaf, untrusted) == 1) {
     X509_STORE_CTX_set_flags(store_ctx, X509_V_FLAG_NO_CHECK_TIME);
+    X509_STORE_CTX_set_default(store_ctx, "ssl_server"); /* The same purpose and trust checks as the handshake. */
     if (X509_verify_cert(store_ctx) == 1)
       chain = X509_STORE_CTX_get1_chain(store_ctx);
   }
   X509_STORE_CTX_free(store_ctx);
   ERR_clear_error();
   return chain;
+}
+
+/* Called when the server asks for a client certificate.  In TLSv1.2 that comes after the server has signed the key exchange. */
+static int pqcCertificateRequested(SSL *ssl, void *arg) {
+  (void)ssl;
+  *(int *)arg = 1;
+  return 1;
 }
 
 /* Completes a handshake with the given offer, and records the certificate chain that such a client gets unless its leaf was already recorded.  If 'session' is set, also records what the server chose. */
@@ -7378,11 +7404,15 @@ static enum pqc_reply pqcFetchChainOnce(struct sslCheckOptions *options, const s
   SSL_set_fd(ssl, s);
   SSL_set_tlsext_host_name(ssl, options->sniname);
   SSL_set_options(ssl, SSL_OP_LEGACY_SERVER_CONNECT);
+  int certificate_requested = 0;
+  SSL_set_cert_cb(ssl, pqcCertificateRequested, &certificate_requested);
   ERR_clear_error();
   int status = SSL_connect(ssl), socket_error = sock_errno;
-  int connected = status == 1; /* If a client certificate is required this can fail, but by then we have the chain. */
+  int connected = status == 1;
 
-  X509 *leaf = SSL_get0_peer_certificate(ssl);
+  /* A failed handshake only counts if the server wanted a client certificate: by then it has proved it holds its key.
+     Otherwise a server could send someone else's certificate chain and fail the handshake afterwards. */
+  X509 *leaf = connected || certificate_requested ? SSL_get0_peer_certificate(ssl) : NULL;
   if (leaf == NULL) {
     int error = SSL_get_error(ssl, status);
     if (error == SSL_ERROR_WANT_READ || error == SSL_ERROR_WANT_WRITE)
@@ -7403,16 +7433,19 @@ static enum pqc_reply pqcFetchChainOnce(struct sslCheckOptions *options, const s
     struct pqc_chain *chain = &facts->chains[index];
     STACK_OF(X509) *certs = SSL_get0_verified_chain(ssl);
     long verify = SSL_get_verify_result(ssl);
+    chain->n_certs = 0;
+    chain->verify_error[0] = '\0';
     chain->trusted = verify == X509_V_OK && certs != NULL;
     if (!chain->trusted) {
       if (verify != X509_V_OK)
         snprintf(chain->verify_error, sizeof(chain->verify_error), "%s", X509_verify_cert_error_string(verify));
       certs = SSL_get_peer_cert_chain(ssl);
-      /* An expired or not yet valid certificate still says which root it chains to. */
-      built = pqcBuildChainIgnoringTime(ctx, leaf, certs);
+      /* An expired or not yet valid certificate still says which root it chains to.  Any other error means it isn't trusted. */
+      if (verify == X509_V_ERR_CERT_HAS_EXPIRED || verify == X509_V_ERR_CERT_NOT_YET_VALID)
+        built = pqcBuildChainIgnoringTime(ctx, leaf, certs);
       if (built != NULL) {
         certs = built;
-        chain->trusted = 1;
+        chain->trusted = 1; /* Reaches a trusted root; verify_error still says what is wrong. */
       }
     }
 
@@ -7484,6 +7517,9 @@ static void pqcReadSoftware(struct sslCheckOptions *options, struct pqc_software
   if (chosen_len == 0 && options->port != 443)
     goto done;
 
+  for (const char *c = options->sniname; *c; c++)
+    if ((unsigned char)*c < 0x21 || (unsigned char)*c == 0x7f) /* Nothing that could end the Host header early. */
+      goto done;
   int len = snprintf(request, sizeof(request), "HEAD / HTTP/1.1\r\nHost: %s\r\nUser-Agent: sslscan\r\nConnection: close\r\n\r\n", options->sniname);
   if (len >= (int)sizeof(request) || SSL_write(ssl, request, len) <= 0)
     goto done;
@@ -7699,11 +7735,21 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
 
   for (int c = 0; c < facts->n_chains; c++) {
     const struct pqc_chain *chain = &facts->chains[c];
-    printf("Certificate chain (%s%s):\n", chain->label, chain->trusted ? "" : "; not trusted by the local store, shown as served");
-    printf_xml("   <pqc-chain client=\"%s\" trusted=\"%d\">\n", chain->label, chain->trusted);
+    printf("Certificate chain (%s%s%s%s):\n", chain->label, chain->trusted ? "" : "; not trusted by the local store, shown as served",
+           chain->verify_error[0] ? "; does not verify: " : "", chain->verify_error);
+    if (options->xmlOutput) {
+      fprintf(options->xmlOutput, "   <pqc-chain client=\"%s\" trusted=\"%d\"", chain->label, chain->trusted);
+      if (chain->verify_error[0]) {
+        fprintf(options->xmlOutput, " verify-error=\"");
+        pqcXmlText(options->xmlOutput, chain->verify_error);
+        fprintf(options->xmlOutput, "\"");
+      }
+      fprintf(options->xmlOutput, ">\n");
+    }
     struct json *json_chain = json_add_item(pqc, "chains");
     json_add_string(json_chain, "client", chain->label);
     json_add_bool(json_chain, "trusted", chain->trusted);
+    json_add_string(json_chain, "verify_error", chain->verify_error[0] ? chain->verify_error : NULL);
     for (int i = 0; i < chain->n_certs; i++) {
       const struct pqc_cert *cert = &chain->certs[i];
       const char *color = (i > 0 && cert->is_p256) ? COL_RED : "";
@@ -8013,7 +8059,11 @@ int testSSH(struct sslCheckOptions *options) {
     exit(-1);
   }
   printf("Testing SSH server %s%s%s on port %s%d%s\n\n", COL_GREEN, options->host, RESET, COL_GREEN, options->port, RESET);
-  printf_xml(" <sshtest host=\"%s\" port=\"%d\">\n", options->host, options->port);
+  if (options->xmlOutput) {
+    fprintf(options->xmlOutput, " <sshtest host=\"");
+    pqcXmlText(options->xmlOutput, options->host);
+    fprintf(options->xmlOutput, "\" port=\"%d\">\n", options->port);
+  }
 
   const time_t deadline = time(NULL) + 15;
   if ((s = tcpConnect(options)) != 0 && send(s, hello, sizeof(hello) - 1, 0) == (int)sizeof(hello) - 1 &&

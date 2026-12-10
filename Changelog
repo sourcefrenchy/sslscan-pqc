@@ -23,6 +23,11 @@ Changes: The following are a list of changes
 		 > Count only exact SSH algorithm names as post-quantum, and read long or malformed lists instead of giving up (--ssh)
 		 > Make --fail-on finding ids fail on INFO findings too
 		 > Escape invisible and direction-changing characters in the JSON output
+		 > Only record a certificate chain if the server proves it holds the key, or asks for a client certificate (--pqc)
+		 > Only ignore expiry dates when following a chain to its root, and check it is fit for a TLS server; show why a chain does not verify (--pqc)
+		 > Fix ssh:// lines without a port in --targets files, which used a wrong port or stopped the scan
+		 > Make --fail-on fail when no host was tested
+		 > Mark stapled OCSP responses as not verified in the JSON output
 		 > Add the post-quantum results to the XML output
 		 > Add JSON output for all scans (--json, --json=<file>)
 		 > Accept options after the host name

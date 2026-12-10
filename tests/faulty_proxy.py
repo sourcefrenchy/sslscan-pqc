@@ -8,6 +8,8 @@ usage: faulty_proxy.py LISTEN_PORT SERVER_PORT FAULT [NUMBER]
   drop-full N  close the first N connections that go past the ServerHello (0: all of them)
   wrong-cipher answer TLSv1.2 offers without AES-GCM with a suite that wasn't offered
   hang-up      close the connection where the server would send an alert
+  bad-signature on TLSv1.2, damage the server's signature in ServerKeyExchange, after its certificate:
+               like a server that sends someone else's certificate without having the key
   none         no fault
 Prints the number of connections when it is terminated.
 """
@@ -44,6 +46,22 @@ def wrong_server_hello():
     return b"\x16\x03\x03" + len(message).to_bytes(2, "big") + message
 
 
+def damage_signature(flight):
+    """Flips the last byte of a ServerKeyExchange, which is the end of its signature."""
+    out, pos = bytearray(flight), 0
+    while pos + 5 <= len(out):
+        length = int.from_bytes(out[pos + 3:pos + 5], "big")
+        if out[pos] == 0x16:  # Handshake records; walk the messages inside.
+            p, end = pos + 5, pos + 5 + length
+            while p + 4 <= end:
+                size = int.from_bytes(out[p + 1:p + 4], "big")
+                if out[p] == 12 and p + 4 + size <= end:
+                    out[p + 3 + size] ^= 0xFF
+                p += 4 + size
+        pos += 5 + length
+    return bytes(out)
+
+
 def handle(client, index):
     global full
     with client:
@@ -72,6 +90,13 @@ def handle(client, index):
                 reply = server.recv(65536)
                 if not reply or (fault == "hang-up" and reply[0] == 0x15):
                     return
+                if fault == "bad-signature":
+                    while b"\x0e\x00\x00\x00" not in reply:  # Up to ServerHelloDone.
+                        more = server.recv(65536)
+                        if not more:
+                            break
+                        reply += more
+                    reply = damage_signature(reply)
                 client.sendall(reply)
                 thread = threading.Thread(target=copy, args=(client, server), daemon=True)
                 thread.start()

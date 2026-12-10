@@ -577,9 +577,12 @@ static void assess_certificates(const struct pqc_facts *f, struct pqc_report *re
   assess_chrome_deadline(f, rep);
 
   /* If the root was never seen, the "incomplete" warning already explains the failure. */
-  if (f->chains[0].verify_error[0] != '\0' && chain_is_complete(&f->chains[0]))
-    add(rep, "chain-invalid", PQC_WARN, "Clients that check certificates will refuse to connect. Renew or reissue the certificate that fails.", NULL,
-        "The certificate chain does not verify: %s", f->chains[0].verify_error);
+  for (int i = 0; i < f->n_chains; i++)
+    if (f->chains[i].verify_error[0] != '\0' && chain_is_complete(&f->chains[i])) {
+      add(rep, "chain-invalid", PQC_WARN, "Clients that check certificates will refuse to connect. Renew or reissue the certificate that fails.", NULL,
+          "The certificate chain for %s does not verify: %s", f->chains[i].label ? f->chains[i].label : "clients", f->chains[i].verify_error);
+      break; /* One is enough to act on. */
+    }
 
   const struct pqc_cert *leaf = &f->chains[0].certs[0];
   if (!key_is_pq(leaf) && !key_is_strong(leaf))
@@ -835,7 +838,7 @@ void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
   /* Post-quantum authentication only counts if the chain verifies: a server can send any self-signed ML-DSA chain. */
   int full = 0;
   for (int i = 0; i < f->n_chains; i++)
-    full |= chain_is_pq(&f->chains[i]) && f->chains[i].trusted;
+    full |= chain_is_pq(&f->chains[i]) && f->chains[i].trusted && f->chains[i].verify_error[0] == '\0';
 
   if (is_inconclusive(f)) {
     struct pqc_profile *profiles[] = {&rep->ncsc, &rep->eu_kex, &rep->asd2030, &rep->nist_kex, &rep->nist_sig, &rep->cnsa1, &rep->cnsa2};

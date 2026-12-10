@@ -236,6 +236,10 @@ refuse 'id="incomplete"'
 scan_faulty "the same on a TLSv1.2 server" "drop-big 1200" $(chain p384) -tls1_2
 expect 'verdict="not-ready"' 'id="browser-offer-fails" severity="fail"' 'id="tls13" severity="fail"'
 
+# The certificate arrives, but the server's signature is wrong: a server could send anyone's chain this way.
+scan_faulty "certificate without the key" bad-signature $(chain p384) -tls1_2
+refuse '<pqc-chain' 'trusted="1"'
+
 # Post-quantum works here, but the server cuts the scanner off before it can tell.
 scan_faulty "connection limit" "limit 8" $(chain p384)
 expect 'verdict="inconclusive"' 'id="incomplete" severity="warn"' 'id="ncsc-pq-tls13" met="unknown"'
@@ -386,6 +390,18 @@ printf 'ssh://127.0.0.1:%s\nlocalhost:%s\n' "$SSH_PORT" "$PORT" > "$DIR/targets"
 run "$DIR/p384-root.crt" --targets="$DIR/targets"
 expect '<sshtest host="127.0.0.1"' '<ssh verdict="key-exchange-ready"' '<ssltest host="localhost"' '<pqc verdict="key-exchange-ready"'
 
+# ssh:// without a port means port 22, and must not read leftovers of the line, or stop the scan.
+NAME="ssh:// without a port"
+printf 'ssh://localhost\nssh://127.0.0.1\nlocalhost:%s\n' "$PORT" > "$DIR/targets2"
+run "$DIR/p384-root.crt" --timeout=2 --targets="$DIR/targets2"
+# Each line reaches port 22: as a test if an SSH server listens there, or as a connection error.
+for host in localhost 127.0.0.1; do
+  grep -qE "(Testing SSH server $host on port 22|host $host \\(.*\\) on port 22 )" "$DIR/out.txt" ||
+    { echo "FAILED $NAME: $host was not tried on port 22"; sed 's/^/    /' "$DIR/out.txt"; failures=$((failures + 1)); }
+done
+expect "<ssltest host=\"localhost\" sniname=\"localhost\" port=\"$PORT\">"
+refuse 'Invalid port'
+
 # The same targets, as a CycloneDX CBOM and a SARIF log.
 NAME="SSH and TLS targets, --cbom and --sarif"
 run "$DIR/p384-root.crt" --targets="$DIR/targets" --cbom="$DIR/out.cdx.json" --sarif="$DIR/out.sarif"
@@ -401,6 +417,13 @@ else
   echo "FAILED $NAME:"; sed 's/^/    /' "$DIR/export.txt"; failures=$((failures + 1))
 fi
 kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+
+NAME="--fail-on when no host is tested"
+"$SSLSCAN" --pqc --fail-on=unreachable --targets="$DIR/no-such-file" > "$DIR/out.txt" 2>&1
+[ $? = 3 ] && grep -q 'no host was tested' "$DIR/out.txt" || { echo "FAILED $NAME"; cat "$DIR/out.txt"; failures=$((failures + 1)); }
+: > "$DIR/empty"
+"$SSLSCAN" --pqc --fail-on=unreachable --targets="$DIR/empty" > "$DIR/out.txt" 2>&1
+[ $? = 3 ] || { echo "FAILED $NAME (empty file)"; cat "$DIR/out.txt"; failures=$((failures + 1)); }
 
 NAME="--sarif without --pqc or --ssh"
 "$SSLSCAN" --sarif="$DIR/x.sarif" localhost:1 > "$DIR/out.txt" 2>&1
