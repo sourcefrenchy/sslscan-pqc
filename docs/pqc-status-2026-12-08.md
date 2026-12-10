@@ -1,5 +1,7 @@
 # Post-quantum TLS: status and what to do (8 December 2026)
 
+*Updated 10 December 2026: the scanner now also covers SSH, IPsec (IKEv2), HTTP/3 and the checks marked "since 10 December" below. The site results are still those of 8 December.*
+
 ## Summary
 
 - **Key exchange is ready to deploy now.** 15 of the 16 large sites scanned already give browsers post-quantum key exchange. If yours doesn't, fix that first.
@@ -78,7 +80,16 @@ The EU and CNSA 2.0 rules are opposites on one point: the EU wants a hybrid, CNS
 | Certificate policies, RSA exponent, CRL and OCSP signatures | Same | **No** |
 | Client certificates, external pre-shared keys, session resumption, DTLS | CNSA TLS profiles | **No** |
 | FIPS 140 and NIAP validation | NIST, CNSSP 11 | **Not visible from the network** |
-| Inventory, code signing, firmware, SSH, IPsec, mitigation plans | NSA advisory, actions 1 and 3 to 6 | **Outside a TLS scan** |
+| Post-quantum groups proven by a complete handshake, not only a ServerHello | RFC 8446 | Yes, since 10 December |
+| Malformed hybrid key shares rejected | RFC 10024 | Yes, for X25519MLKEM768, since 10 December |
+| The certificate is for the name scanned | RFC 9525 | Yes, since 10 December |
+| Certificate lifetime within the CA/Browser Forum limits | Ballot SC-081 | Yes, since 10 December |
+| Deadlines of NIST, EO 14412, CNSA 2.0, NCSC, the EU, ASD and Chrome | Each policy | Yes, with `--policy`, since 10 December |
+| The origin server behind a CDN | NSA advisory, action 2 (implied) | Yes, with `--origin`, since 10 December |
+| HTTP/3 (QUIC) key exchange | NSA advisory, action 2 (implied) | Yes, with `--quic`, since 10 December |
+| SSH key exchange and host keys | NSA advisory, action 2; RFC 10042 | Yes, with `--ssh`; `mlkem768x25519-sha256` proven by a signed exchange |
+| IPsec (IKEv2) key exchange | NSA advisory, action 2; RFC 9370 | Yes, with `--ike`, from the proposal the responder chooses; not authentication |
+| Inventory, code signing, firmware, Wi-Fi, mitigation plans | NSA advisory, actions 1 and 3 to 6 | **Outside a network scan** |
 
 RFC 10015 (July 2026) forbids RSA and DHE key exchange on TLS 1.2, but the older CNSA 1.0 profile still allows them. A server can therefore meet CNSA 1.0 and get this warning.
 
@@ -118,7 +129,8 @@ The P-256 CAs found were Google Trust Services WE1 and WE2, and Sectigo DV E36. 
 ### This week
 
 1. **List every TLS endpoint**, including those run by CDNs and SaaS providers, and scan them:
-   `./sslscan --pqc --targets=hosts.txt --xml=results.xml`
+   `./sslscan --pqc --quic --targets=hosts.txt --xml=results.xml`
+   Add `ssh://host` and `ike://host` lines to the same file for SSH servers and IPsec VPN gateways, and `--policy` for the deadlines that apply to you.
 2. **Turn on X25519MLKEM768** wherever the scan says `not-ready`. This is the only step that protects traffic being recorded today. It needs TLS 1.3 and, for OpenSSL-based servers, OpenSSL 3.5 or later. For nginx:
 
    ```nginx
@@ -143,7 +155,7 @@ The P-256 CAs found were Google Trust Services WE1 and WE2, and Sectigo DV E36. 
 8. **Automate all certificate renewal**, so the next algorithm change is routine.
 9. **Public sites:** follow Merkle Tree Certificates, the route Chrome has chosen for post-quantum authentication. Chrome expects CAs to offer them very early in 2027.
 10. **Private PKI:** build an ML-DSA root and intermediate in test, then issue to internal services.
-11. **Cover what this scanner can't see:** SSH, IPsec, Wi-Fi, code signing and firmware. NSA puts particular weight on firmware signatures and hardware roots of trust, because they may be impossible to change after purchase. Add post-quantum requirements to purchasing now.
+11. **Cover what this scanner can't see:** Wi-Fi, code signing, firmware, and IPsec authentication. (SSH and IKEv2 key exchange it can now scan; see step 1.) NSA puts particular weight on firmware signatures and hardware roots of trust, because they may be impossible to change after purchase. Add post-quantum requirements to purchasing now.
 12. **Record what can't be upgraded**, isolate it, and plan its replacement.
 
 ### By the end of 2030
