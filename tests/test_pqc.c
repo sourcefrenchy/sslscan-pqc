@@ -1161,6 +1161,21 @@ static size_t ike_response(unsigned char *m, const unsigned char spi[8], const u
   return n;
 }
 
+static void test_unproven(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+
+  /* testPQC removed X25519MLKEM768 from the groups and the browser result, and listed it here. */
+  f.n_groups = 2;
+  f.browser_group = 0;
+  f.unproven[f.n_unproven++] = GROUP_X25519MLKEM768;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "pq-group-unproven") == PQC_FAIL);
+  CHECK(strstr(find(&r, "pq-group-unproven")->text, "X25519MLKEM768") != NULL);
+  CHECK(severity(&r, "pq-key-exchange") == PQC_FAIL);
+  CHECK(r.verdict == PQC_NOT_READY);
+}
+
 static void test_ike(void) {
   static const unsigned char spi[8] = {1, 2, 3, 4, 5, 6, 7, 8}, other[8] = {9};
   static const uint16_t pq[][2] = {{1, 20}, {2, 6}, {4, 31}, {6, IKE_KE_MLKEM768}};
@@ -1274,6 +1289,7 @@ int main(void) {
   test_certificate_lifetime();
   test_origin();
   test_ike();
+  test_unproven();
   if (failures == 0)
     puts("test_pqc: all tests passed");
   return failures != 0;

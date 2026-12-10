@@ -13,6 +13,7 @@ Changes: The following are a list of changes
 		 > Add --ike, and ike:// lines in --targets files, to assess ML-KEM in IKEv2 (IPsec VPNs), with CBOM and SARIF output
 		 > Use random bytes from OpenSSL for the ClientHello random and session ID of hand-made handshakes
 		 > Only give the post-quantum verdict for a certificate issued to the name scanned (--pqc)
+		 > Prove each post-quantum group with a complete handshake, instead of trusting the ServerHello (--pqc)
 
 Version: 2.2.4-pqc1
 Date   : 08/12/2026

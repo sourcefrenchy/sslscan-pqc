@@ -165,6 +165,8 @@ struct pqc_facts {
   int n_chains;           /* Otherwise chains[0] is what a browser gets, when there is one. */
   struct pqc_chain chains[PQC_MAX_CHAINS];
   struct pqc_share_check share_checks[PQC_SHARE_CASES];
+  int n_unproven;         /* Post-quantum groups chosen in a ServerHello, but with which no handshake completes. */
+  uint16_t unproven[PQC_MAX_GROUPS];
   int origin_tested;      /* --origin was given. */
   struct pqc_address origin; /* What a browser gets from the origin server. */
   const struct pqc_policy *policy; /* NULL for the default. */

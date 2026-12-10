@@ -458,6 +458,18 @@ run none --timeout=2 "127.0.0.1:$PORT"
 kill $EXTRA 2>/dev/null; wait $EXTRA 2>/dev/null; EXTRA=
 expect '<pqc-share-check case="bad-mlkem-key" reply="accepted"' '<pqc-share-check case="zero-x25519" reply="accepted"' 'id="hybrid-share-validation" severity="fail"'
 
+# A server that claims post-quantum groups in its ServerHello but can only complete classical handshakes.
+NAME="post-quantum groups claimed but not completed"
+PORT=$((PORT + 2))
+$OPENSSL s_server -accept "$((PORT - 1))" -quiet $(chain p384) -groups X25519:P-384 >/dev/null 2>&1 & SERVER=$!
+for _ in $(seq 50); do $OPENSSL s_client -connect "localhost:$((PORT - 1))" </dev/null 2>&1 | grep -q '^CONNECTED' && break; sleep 0.1; done
+python3 tests/lax_tls_server.py "$PORT" "$((PORT - 1))" & EXTRA=$!
+sleep 0.5
+run "$DIR/p384-root.crt" --sni-name=localhost --timeout=2 "127.0.0.1:$PORT"
+kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+expect 'name="X25519MLKEM768" kind="unproven"' 'id="pq-group-unproven" severity="fail"'
+refuse 'id="pq-key-exchange" severity="pass"' 'verdict="key-exchange-ready"' 'verdict="post-quantum"'
+
 # IKEv2 responders (UDP).
 for mode in pq classical cookie none garbage partial; do
   NAME="IKEv2 $mode"

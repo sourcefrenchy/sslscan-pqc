@@ -7742,6 +7742,89 @@ static void pqcCheckAddresses(struct sslCheckOptions *options, const struct pqc_
   memcpy(options->addrstr, saved_ip, sizeof(saved_ip));
 }
 
+/* Completes a TLSv1.3 handshake offering only 'group'.  Returns 1 if it completed with that group, 0 if it did not, and
+   -1 if it can't be tried here.  Only a completed handshake proves the server did the key exchange: its Finished
+   message is keyed by the shared secret, while a ServerHello alone is just a claim. */
+static int pqcCompletesHandshake(struct sslCheckOptions *options, uint16_t group) {
+  const char *name = pqc_group_name(group);
+  SSL_CTX *ctx = new_CTX(TLS_client_method()), *saved_ctx = options->ctx;
+  SSL *ssl = NULL;
+  int s = 0, ret = -1;
+
+  if (ctx == NULL || !SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION) || !SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION) ||
+      !SSL_CTX_set1_groups_list(ctx, name))
+    goto done;
+  SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL); /* Only the key exchange is being tested. */
+  options->ctx = ctx;
+  if (((options->clientCertsFile != 0) || (options->privateKeyFile != 0)) && !loadCerts(options))
+    goto done;
+  if ((s = tcpConnect(options)) == 0 || (ssl = new_SSL(ctx)) == NULL)
+    goto done;
+  SSL_set_fd(ssl, s);
+  SSL_set_tlsext_host_name(ssl, options->sniname);
+  ERR_clear_error();
+  const char *got = SSL_connect(ssl) == 1 ? SSL_get0_group_name(ssl) : NULL;
+  ret = got != NULL && strcasecmp(got, name) == 0;
+
+ done:
+  options->ctx = saved_ctx;
+  if (ssl != NULL)
+    SSL_free(ssl);
+  if (s != 0)
+    CLOSE(s);
+  if (ctx != NULL)
+    SSL_CTX_free(ctx);
+  ERR_clear_error();
+  return ret;
+}
+
+/* Removes the post-quantum groups that the server chooses in a ServerHello but can't complete a handshake with, while
+   a classical one completes.  If nothing completes, nothing can be concluded and the groups stay. */
+static void pqcProveGroups(struct sslCheckOptions *options, struct pqc_facts *facts) {
+  uint16_t failed[PQC_MAX_GROUPS];
+  int n_failed = 0, control = -1;
+
+  for (int i = 0; i < facts->n_groups; i++) {
+    uint16_t g = facts->groups[i];
+    if (!pqc_group_is_standard_pq(g))
+      continue;
+    int r = pqcCompletesHandshake(options, g);
+    if (r == 0) { /* Once more, in case the connection was only refused this time. */
+      SLEEPMS(250);
+      r = pqcCompletesHandshake(options, g);
+    }
+    if (r == 0)
+      failed[n_failed++] = g;
+  }
+  if (n_failed == 0)
+    return;
+
+  for (int i = 0; i < facts->n_groups && control != 1; i++)
+    if (pqc_group_lookup(facts->groups[i])->kind == PQC_GROUP_CLASSICAL)
+      control = pqcCompletesHandshake(options, facts->groups[i]);
+  if (control != 1)
+    return;
+
+  for (int k = 0; k < n_failed && facts->n_unproven < PQC_MAX_GROUPS; k++) {
+    if (pqcCompletesHandshake(options, failed[k]) != 0) /* A last try, now that the server is known to complete handshakes. */
+      continue;
+    facts->unproven[facts->n_unproven++] = failed[k];
+    for (int i = 0; i < facts->n_groups; i++)
+      if (facts->groups[i] == failed[k]) {
+        memmove(&facts->groups[i], &facts->groups[i + 1], (facts->n_groups - i - 1) * sizeof(facts->groups[0]));
+        facts->n_groups--;
+        break;
+      }
+    if (facts->browser_group == failed[k])
+      facts->browser_group = 0;
+    for (int i = 0; i < facts->n_addresses; i++)
+      if (facts->addresses[i].group == failed[k])
+        facts->addresses[i].group = 0;
+    if (facts->reversed_group == failed[k])
+      facts->reversed_group = 0;
+  }
+}
+
 /* Sends the malformed X25519MLKEM768 key shares of pqc_share_case and records how the server answers each.  Only a
    refusal the server makes counts: anything sslscan can't read, or can't send, leaves the case untested. */
 static void pqcCheckShares(struct sslCheckOptions *options, bs *ciphers, struct pqc_facts *facts) {
@@ -7980,6 +8063,14 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
   }
   if (facts->n_groups == 0)
     printf("  none\n");
+  for (int i = 0; i < facts->n_unproven; i++) {
+    printf("  %s%-26s%s chosen, but no handshake with it completes\n", COL_RED, pqc_group_name(facts->unproven[i]), RESET);
+    printf_xml("   <pqc-group id=\"0x%04x\" name=\"%s\" kind=\"unproven\" />\n", facts->unproven[i], pqc_group_name(facts->unproven[i]));
+    struct json *group = json_add_item(pqc, "groups");
+    json_add_string(group, "name", pqc_group_name(facts->unproven[i]));
+    json_add_format(group, "id", "0x%04x", facts->unproven[i]);
+    json_add_string(group, "kind", "unproven");
+  }
 
   if (facts->n_addresses > 0)
     printf("What a browser gets from each address:\n");
@@ -8244,6 +8335,10 @@ int testPQC(struct sslCheckOptions *options) {
   if (facts->unanswered == 0)
     facts->cnsa2.unanswered = facts->cnsa1_tls13.unanswered = facts->cnsa1_tls12.unanswered = false;
   bs_free(&browser_ciphers);
+
+  /* Last, complete a real handshake with each post-quantum group, since a ServerHello only claims it. */
+  if (facts->tls13)
+    pqcProveGroups(options, facts);
 
   options->connect_timeout = saved_timeout;
   pqc_assess(facts, report);

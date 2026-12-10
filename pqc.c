@@ -488,6 +488,18 @@ static void assess_tls12(const struct pqc_facts *f, struct pqc_report *rep) {
 }
 
 /* Returns 1 if the server has standard post-quantum key exchange. */
+/* Post-quantum support that is only claimed: worse than none, since clients that offer it fail. */
+static void assess_unproven(const struct pqc_facts *f, struct pqc_report *rep) {
+  char list[160] = "";
+  for (int i = 0; i < f->n_unproven; i++) {
+    size_t len = strlen(list);
+    snprintf(list + len, sizeof(list) - len, " %s", pqc_group_name(f->unproven[i]));
+  }
+  if (list[0])
+    add(rep, "pq-group-unproven", PQC_FAIL, "Check the TLS software and anything in front of it: clients that offer these groups can't connect, and the groups are not counted here.", SRC_RFC,
+        "The server chooses post-quantum groups in its ServerHello, but no handshake with them completes, while a classical one does:%s", list);
+}
+
 static int assess_key_exchange(const struct pqc_facts *f, struct pqc_report *rep) {
   int standard = has_kind(f, PQC_GROUP_HYBRID) || has_kind(f, PQC_GROUP_PURE);
   int browser_pq = pqc_group_is_standard_pq(f->browser_group);
@@ -1004,6 +1016,7 @@ void pqc_assess(const struct pqc_facts *f, struct pqc_report *rep) {
 
   assess_reachability(f, rep);
   assess_protocols(f, rep);
+  assess_unproven(f, rep);
   int has_pq_kex = assess_key_exchange(f, rep);
   assess_software(f, rep, has_pq_kex);
   assess_weak_today(f, rep);
@@ -1096,6 +1109,7 @@ static const struct {
   {"platform", "Hosting platform"},
   {"pq-auth-only", "Only ML-DSA certificates, so browsers are refused"},
   {"pq-authentication", "Certificates are not post-quantum"},
+  {"pq-group-unproven", "Post-quantum group claimed, but no handshake completes"},
   {"pq-key-exchange", "No post-quantum key exchange for browsers"},
   {"pq-preference", "Server doesn't prefer post-quantum key exchange"},
   {"tls12", "TLSv1.2 enabled"},
