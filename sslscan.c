@@ -8560,8 +8560,14 @@ static int sshSendPacket(int s, bs *payload) {
   bs_append_bytes(packet, &pad_len, 1);
   bs_append_bs(packet, payload);
   bs_append_bytes(packet, padding, pad);
-  size_t total = bs_get_len(packet);
-  int ok = send(s, (const char *)bs_get_bytes(packet), total, 0) == (int)total;
+  size_t total = bs_get_len(packet), sent = 0;
+  while (sent < total) { /* send() may take only part of it. */
+    int n = send(s, (const char *)bs_get_bytes(packet) + sent, total - sent, 0);
+    if (n <= 0)
+      break;
+    sent += (size_t)n;
+  }
+  int ok = sent == total;
   bs_free(&packet);
   return ok;
 }
@@ -8708,6 +8714,7 @@ static int sshProveKex(struct sslCheckOptions *options, const char *kex, const c
   unsigned char *reply_payload = NULL, *ek = NULL, cookie[16], x25519_pub[32], shared[64], k[33], h[32];
   char v_s[256] = "", banner[256];
   size_t ek_len = 0, reply_len = 0, x_len = sizeof(x25519_pub), k_len = 0;
+  time_t deadline = time(NULL) + 3600; /* Set before connecting. */
   int s = 0, ret = -1;
 
   for (size_t i = 0; i < sizeof(host_keys) / sizeof(host_keys[0]) && alg == NULL; i++)
@@ -8737,7 +8744,7 @@ static int sshProveKex(struct sslCheckOptions *options, const char *kex, const c
   bs_append_bytes(i_c, zero, 5); /* first_kex_packet_follows, reserved. */
 
   ret = 0;
-  const time_t deadline = time(NULL) + 10;
+  deadline = time(NULL) + 10;
   char line[sizeof(hello) + 2];
   snprintf(line, sizeof(line), "%s\r\n", hello);
   if ((s = tcpConnect(options)) == 0) {
@@ -8820,6 +8827,8 @@ static int sshProveKex(struct sslCheckOptions *options, const char *kex, const c
   ret = 1;
 
  done:
+  if (ret == 0 && time(NULL) >= deadline)
+    ret = -1; /* A slow server is not a failed exchange. */
   if (ret == 0)
     snprintf(why, why_len, "%s", fail);
   if (s != 0)
@@ -8863,6 +8872,8 @@ static void sshProve(struct sslCheckOptions *options, struct pqc_ssh *ssh) {
   }
   if (r == 1)
     ssh->kex_proof = PQC_SSH_PROOF_PROVEN;
+  else if (ssh->kex_proof != PQC_SSH_PROOF_FAILED)
+    ssh->kex_proof = PQC_SSH_PROOF_UNVERIFIED; /* The offer stays a claim. */
 }
 
 int testSSH(struct sslCheckOptions *options) {
@@ -8926,7 +8937,7 @@ int testSSH(struct sslCheckOptions *options) {
   json_add_string(json, "verdict", pqc_verdict_id(report->verdict));
   sshPrintList(options, json, "Key exchange", "key_exchange", "ssh-kex", ssh->kex, pqc_ssh_kex_kind_id);
   if (sshListHas(ssh->kex, "mlkem768x25519-sha256")) {
-    static const char *const results[] = {"untested", "proven", "failed"};
+    static const char *const results[] = {"untested", "proven", "failed", "unverified"};
     struct json *proof = json_add_object(json, "kex_proof");
     json_add_string(proof, "kex", "mlkem768x25519-sha256");
     json_add_string(proof, "result", results[ssh->kex_proof]);

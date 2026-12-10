@@ -1213,6 +1213,18 @@ static void test_ssh_kex_proof(void) {
   CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_FAIL && rep.verdict == PQC_NOT_READY);
   CHECK(find(&rep, "ssh-classical-fallback") == NULL);
 
+  /* Tried, but nothing completed: a hostile or broken server can force this, so it is not a pass. */
+  ssh.kex_proof = PQC_SSH_PROOF_UNVERIFIED;
+  ssh.proof_error[0] = '\0';
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_WARN && find(&rep, "ssh-pq-kex-unproven") == NULL);
+  CHECK(strstr(find(&rep, "ssh-pq-key-exchange")->text, "could be completed to verify") != NULL);
+  ssh.kex_proof = PQC_SSH_PROOF_UNTESTED; /* Not tried (no proof run): the offer is reported as before. */
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_PASS);
+
+  ssh.kex_proof = PQC_SSH_PROOF_FAILED;
+  strcpy(ssh.proof_error, "the host key's signature doesn't match the exchange");
   strcpy(ssh.kex, "curve25519-sha256,mlkem768x25519-sha256,mlkem1024nistp384-sha384"); /* ...but the other ML-KEM one does. */
   pqc_ssh_assess(&ssh, &rep);
   CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_PASS && strstr(find(&rep, "ssh-pq-key-exchange")->text, "mlkem768x25519") == NULL);
@@ -1237,7 +1249,10 @@ static void test_quic(void) {
   CHECK(severity(&r, "quic-pq-key-exchange") == PQC_FAIL && r.verdict == PQC_ACTION_REQUIRED);
   f.quic_group[0] = '\0';
   pqc_assess(&f, &r);
-  CHECK(severity(&r, "quic-pq-key-exchange") == PQC_FAIL && strstr(find(&r, "quic-pq-key-exchange")->text, "an unknown group") != NULL);
+  CHECK(severity(&r, "quic-pq-key-exchange") == PQC_INFO); /* Completed, but the group isn't known: no verdict either way. */
+  strcpy(f.quic_group, "brainpoolP256r1tls13");
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "quic-pq-key-exchange") == PQC_FAIL);
   CHECK(pqc_group_by_name("P-256") == pqc_group_lookup(GROUP_SECP256R1) && pqc_group_by_name("x25519mlkem768") == pqc_group_lookup(GROUP_X25519MLKEM768));
   CHECK(pqc_group_by_name("nonsense") == NULL);
 }

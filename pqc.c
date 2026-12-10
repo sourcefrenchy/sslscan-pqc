@@ -723,6 +723,8 @@ static void assess_quic(const struct pqc_facts *f, struct pqc_report *rep) {
   const struct pqc_group *g = pqc_group_by_name(f->quic_group);
   if (!f->quic_answered)
     add(rep, "quic-pq-key-exchange", PQC_INFO, NULL, NULL, "No QUIC (HTTP/3) handshake completed on this UDP port, so only TLS over TCP was tested");
+  else if (!f->quic_group[0])
+    add(rep, "quic-pq-key-exchange", PQC_INFO, NULL, NULL, "A QUIC (HTTP/3) handshake completed, but OpenSSL didn't say which group it used");
   else if (g != NULL && pqc_group_is_standard_pq(g->id))
     add(rep, "quic-pq-key-exchange", PQC_PASS, NULL, NULL, "HTTP/3 (QUIC) negotiates post-quantum key exchange (%s)", g->name);
   else
@@ -1453,6 +1455,9 @@ void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *rep) {
         "mlkem768x25519-sha256 is offered, but no exchange with it completes, while a classical one does (%s)", ssh->proof_error);
   if (n_mlkem > 0 && ssh->kex_proof == PQC_SSH_PROOF_PROVEN)
     add(rep, "ssh-pq-key-exchange", PQC_PASS, NULL, NULL, "Post-quantum key exchange is offered: %s. A complete mlkem768x25519-sha256 exchange was signed by the %s host key", mlkem, ssh->proof_host_key);
+  else if (n_mlkem > 0 && ssh->kex_proof == PQC_SSH_PROOF_UNVERIFIED && n_mlkem == 1 && strcmp(mlkem, "mlkem768x25519-sha256") == 0)
+    add(rep, "ssh-pq-key-exchange", PQC_WARN, "Scan again later. If it persists, check that the server completes key exchange for clients, and offers an ssh-ed25519, ECDSA or rsa-sha2 host key.", NULL,
+        "Post-quantum key exchange is offered (%s), but no exchange with it could be completed to verify it", mlkem);
   else if (n_mlkem > 0)
     add(rep, "ssh-pq-key-exchange", PQC_PASS, NULL, NULL, "Post-quantum key exchange is offered: %s", mlkem);
   else if (n_draft > 0)

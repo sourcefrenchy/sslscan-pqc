@@ -242,7 +242,8 @@ struct pqc_ssh {
 };
 
 /* Whether a complete mlkem768x25519-sha256 key exchange was signed by the server's host key. */
-enum pqc_ssh_proof { PQC_SSH_PROOF_UNTESTED, PQC_SSH_PROOF_PROVEN, PQC_SSH_PROOF_FAILED };
+enum pqc_ssh_proof { PQC_SSH_PROOF_UNTESTED, PQC_SSH_PROOF_PROVEN, PQC_SSH_PROOF_FAILED,
+                     PQC_SSH_PROOF_UNVERIFIED /* Tried, but no exchange completed either way. */ };
 
 /* SSH_MSG_KEX_ECDH_REPLY (RFC 5656, section 4), which RFC 10042 and RFC 8731 reuse.  Pointers are into the payload. */
 struct pqc_ssh_kex_reply {

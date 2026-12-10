@@ -335,8 +335,8 @@ expect '<ssh verdict="not-ready" banner="SSH-2.0-OpenSSH_8.9p1 Ubuntu-3">' 'id="
 expect_exit 0
 
 ssh_scan "SSH, ML-KEM" "SSH-2.0-OpenSSH_10.0" "mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256,ext-info-s,kex-strict-s-v00@openssh.com" "ssh-ed25519" preamble --fail-on=not-ready,fail
-expect '<ssh verdict="key-exchange-ready"' 'id="ssh-pq-key-exchange" severity="pass"' 'id="ssh-classical-fallback" severity="info"' '<ssh-kex name="mlkem768x25519-sha256" kind="mlkem" />' \
-  '<ssh-kex-proof kex="mlkem768x25519-sha256" result="untested" />'
+expect '<ssh verdict="key-exchange-ready"' 'id="ssh-pq-key-exchange" severity="warn"' 'id="ssh-classical-fallback" severity="info"' '<ssh-kex name="mlkem768x25519-sha256" kind="mlkem" />' \
+  '<ssh-kex-proof kex="mlkem768x25519-sha256" result="unverified" />'
 refuse 'ext-info-s' 'id="ssh-software"' 'id="ssh-pq-kex-unproven"'
 expect_exit 0
 
@@ -453,8 +453,10 @@ if python3 tests/check_export.py "$DIR/out.cdx.json" "$DIR/out.sarif" > "$DIR/ex
               "certificate p384 <int> & co" "algorithm EC P-384 signature 0" "result weak-groups warning https://localhost:$PORT/"; do
     grep -qF -- "$want" "$DIR/export.txt" || { echo "FAILED $NAME: expected $want"; sed 's/^/    /' "$DIR/export.txt"; failures=$((failures + 1)); }
   done
-  # INFO and PASS findings stay out of SARIF, and the SSH server has nothing worse.
-  grep -q '^result .* ssh://127.0.0.1' "$DIR/export.txt" && { echo "FAILED $NAME: unexpected SSH result"; failures=$((failures + 1)); }
+  # INFO and PASS findings stay out of SARIF.  The fake SSH server can't do key exchange, so its ML-KEM offer is
+  # only a claim: one warning, nothing else.
+  grep -qF "result ssh-pq-key-exchange warning ssh://127.0.0.1:$SSH_PORT" "$DIR/export.txt" || { echo "FAILED $NAME: expected an unverified SSH warning"; failures=$((failures + 1)); }
+  [ "$(grep -c '^result .* ssh://127.0.0.1' "$DIR/export.txt")" = 1 ] || { echo "FAILED $NAME: unexpected SSH result"; failures=$((failures + 1)); }
 else
   echo "FAILED $NAME:"; sed 's/^/    /' "$DIR/export.txt"; failures=$((failures + 1))
 fi
