@@ -29,6 +29,14 @@ jobs:
           CC: ${{ matrix.cc }}
       - name: test certificate names
         run: python3 docker_test/test_certificate_names.py
+      - name: make check (unit tests, then scans of local TLS, SSH and IKEv2 servers)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq openssh-server libxml2-utils
+          LIB=$(dirname $(find /opt/openssl35 -name 'libcrypto.so.3' | head -1))
+          LD_LIBRARY_PATH=$LIB OPENSSL=/opt/openssl35/bin/openssl make -o sslscan check  # Tests the static build above, without rebuilding it.
+        env:
+          CC: ${{ matrix.cc }}
   build_mingw:
     runs-on: ubuntu-latest
     steps:
