@@ -1,6 +1,6 @@
 # sslscan-pqc
 
-[![ci](https://github.com/sourcefrenchy/sslscan-pqc/actions/workflows/ci.yml/badge.svg?branch=pqc)](https://github.com/sourcefrenchy/sslscan-pqc/actions/workflows/ci.yml)
+[![ci](https://github.com/sourcefrenchy/sslscan-pqc/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/sourcefrenchy/sslscan-pqc/actions/workflows/ci.yml)
 
 **A fork of [rbsec/sslscan](https://github.com/rbsec/sslscan) that adds post-quantum readiness checks.** The aim is only to extend sslscan in that direction and offer useful parts back. Everything else is the work of rbsec and the sslscan contributors, under the same licence.
 
@@ -8,7 +8,7 @@
 |---|---|
 | Forked on | 8 December 2026 |
 | Forked from | `master` at [`27a1663`](https://github.com/rbsec/sslscan/commit/27a166306f0b0a4fd6a1038df4e715b590782795) (4 December 2026), two commits after release 2.2.4 |
-| Branches | `pqc`: this work. `tls13-pq-detection`: one small fix, kept separate for upstream. `master`: follows upstream, unchanged |
+| Branches | `master`: this work. `tls13-pq-detection`: one small fix, kept separate for upstream. Upstream itself is [rbsec/sslscan](https://github.com/rbsec/sslscan) |
 
 ## Why now
 
@@ -113,4 +113,4 @@ Building works as in upstream sslscan and needs OpenSSL 3.5 or later; `make stat
 
 ## Everything else
 
-The rest of the original documentation applies unchanged: Linux, Docker, Windows and macOS builds, the XML format, certificate names, cipher strength and the history of sslscan. Read it in [the original README](https://github.com/sourcefrenchy/sslscan-pqc/blob/27a166306f0b0a4fd6a1038df4e715b590782795/README.md), as it was when this fork was made. The `master` branch of this repository has upstream's current version.
+The rest of the original documentation applies unchanged: Linux, Docker, Windows and macOS builds, the XML format, certificate names, cipher strength and the history of sslscan. Read it in [the original README](https://github.com/sourcefrenchy/sslscan-pqc/blob/27a166306f0b0a4fd6a1038df4e715b590782795/README.md), as it was when this fork was made. Upstream's current version is at [rbsec/sslscan](https://github.com/rbsec/sslscan).
