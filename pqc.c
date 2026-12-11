@@ -1150,6 +1150,7 @@ static const struct {
   {"weak-groups", "Weak key exchange groups accepted"},
   {"ssh-classical-fallback", "SSH classical key exchange still offered"},
   {"ssh-pq-host-key", "SSH host keys are not post-quantum"},
+  {"ssh-pq-host-key-unproven", "SSH post-quantum host key does not verify"},
   {"ssh-pq-key-exchange", "No standard post-quantum SSH key exchange"},
   {"ssh-software", "OpenSSH too old for ML-KEM"},
   {"ssh-weak-host-key", "SSH host keys with SHA-1 or DSA"},
@@ -1376,7 +1377,7 @@ static enum ssh_kind ssh_kex_kind(const char *name) {
 
 static enum ssh_kind ssh_host_key_kind(const char *name) {
   /* ML-DSA and composites, from Internet-Drafts.  Exact names only: anything else is not counted as post-quantum. */
-  static const char *const pq[] = {"ssh-mldsa-44", "ssh-mldsa-65", "ssh-mldsa-87", "ssh-mldsa44-ed25519", "ssh-mldsa87-p384"};
+  static const char *const pq[] = {"ssh-mldsa-44", "ssh-mldsa-65", "ssh-mldsa-87", "ssh-mldsa44-ed25519", "ssh-mldsa87-p384", PQC_SSH_PROVED_HOST_KEY};
   for (size_t i = 0; i < COUNT(pq); i++)
     if (strcmp(name, pq[i]) == 0)
       return SSH_PQ_SIG;
@@ -1476,7 +1477,34 @@ void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *rep) {
   ssh_each(kex, ssh_kex_kind, SSH_SNTRUP, sntrup, sizeof(sntrup), &n_sntrup);
   ssh_each(kex, ssh_kex_kind, SSH_CLASSICAL, classical, sizeof(classical), &n_classical);
   ssh_each(kex, ssh_kex_kind, SSH_WEAK, weak, sizeof(weak), &n_weak);
-  ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_PQ_SIG, pq_keys, sizeof(pq_keys), &n_pq_keys);
+  /* A post-quantum host key whose signature doesn't verify doesn't count either. */
+  const int pq_key_failed = ssh->host_key_proof.result == PQC_SSH_PROOF_FAILED && ssh_list_has(ssh->host_keys, PQC_SSH_PROVED_HOST_KEY);
+  char *keys = pq_key_failed ? malloc(strlen(ssh->host_keys) + 1) : NULL;
+  if (keys != NULL) {
+    keys[0] = '\0';
+    for (const char *p = ssh->host_keys; *p;) {
+      size_t n = strcspn(p, ",");
+      if (n != strlen(PQC_SSH_PROVED_HOST_KEY) || strncmp(p, PQC_SSH_PROVED_HOST_KEY, n) != 0) {
+        if (keys[0])
+          strcat(keys, ",");
+        strncat(keys, p, n);
+      }
+      p += n + (p[n] == ',');
+    }
+  }
+  ssh_each(keys != NULL ? keys : ssh->host_keys, ssh_host_key_kind, SSH_PQ_SIG, pq_keys, sizeof(pq_keys), &n_pq_keys);
+  if (pq_key_failed && keys == NULL) /* No memory to filter it: count nothing rather than too much. */
+    n_pq_keys = 0, pq_keys[0] = '\0';
+  free(keys);
+  /* Whether every post-quantum host key offered is the one checked, so its result decides.  By name: a server can list
+     one twice. */
+  int pq_key_checked = n_pq_keys > 0;
+  for (const char *p = pq_keys; *p;) {
+    size_t n = strcspn(p, " ");
+    if (n != strlen(PQC_SSH_PROVED_HOST_KEY) || strncmp(p, PQC_SSH_PROVED_HOST_KEY, n) != 0)
+      pq_key_checked = 0;
+    p += n + (p[n] == ' ');
+  }
   ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_WEAK, weak_keys, sizeof(weak_keys), &n_weak_keys);
   /* Whether any RFC 10042 key exchange left was not tried.  Decided by name, not by count: a server can list a name
      twice. */
@@ -1518,10 +1546,19 @@ void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *rep) {
     add(rep, "ssh-weak-key-exchange", PQC_WARN, "Remove these from KexAlgorithms.", "RFC 9142",
         "Key exchange with SHA-1 or a 1024-bit group is offered: %s", weak);
 
-  if (n_pq_keys > 0)
+  if (pq_key_failed)
+    add(rep, "ssh-pq-host-key-unproven", PQC_FAIL, "Check the host key and the server's software: clients that choose it can't connect, and it is not counted here.",
+        "draft-miller-sshm-mldsa44-ed25519-composite-sigs", "%s is offered, but its signature over a key exchange doesn't verify, while a classical host key's does (%s)",
+        PQC_SSH_PROVED_HOST_KEY, ssh->host_key_proof.error);
+  if (n_pq_keys > 0 && ssh->host_key_proof.result == PQC_SSH_PROOF_PROVEN && ssh_list_has(ssh->host_keys, PQC_SSH_PROVED_HOST_KEY))
+    add(rep, "ssh-pq-host-key", PQC_PASS, NULL, NULL, "A post-quantum host key is offered: %s. The %s key signed a complete key exchange", pq_keys, PQC_SSH_PROVED_HOST_KEY);
+  else if (pq_key_checked && ssh->host_key_proof.result == PQC_SSH_PROOF_UNVERIFIED)
+    add(rep, "ssh-pq-host-key", PQC_WARN, "Scan again later. If it persists, check that the server completes key exchange with this host key.", NULL,
+        "A post-quantum host key is offered (%s), but no key exchange signed by it could be completed to verify it", pq_keys);
+  else if (n_pq_keys > 0)
     add(rep, "ssh-pq-host-key", PQC_PASS, NULL, NULL, "A post-quantum host key is offered: %s", pq_keys);
   else
-    add(rep, "ssh-pq-host-key", PQC_INFO, "Nothing to do yet: ML-DSA host keys are still Internet-Drafts. Forged host keys only matter once a quantum computer exists, unlike recorded traffic.", NULL,
+    add(rep, "ssh-pq-host-key", PQC_INFO, "Nothing to do yet: ML-DSA host keys are still Internet-Drafts (OpenSSH 10.4 and later can use ssh-mldsa44-ed25519@openssh.com, experimentally). Forged host keys only matter once a quantum computer exists, unlike recorded traffic.", NULL,
         "Host keys use classical signatures");
   if (n_weak_keys > 0)
     add(rep, "ssh-weak-host-key", PQC_WARN, "Remove these from HostKeyAlgorithms; use ssh-ed25519 or rsa-sha2-512.", "RFC 8332; RFC 9142",

@@ -1269,6 +1269,52 @@ static void test_ssh_kex_proof(void) {
   CHECK(find(&rep, "ssh-pq-kex-unproven") == NULL && severity(&rep, "ssh-pq-key-exchange") == PQC_PASS);
 }
 
+static void test_ssh_host_key_proof(void) {
+  struct pqc_ssh ssh;
+  struct pqc_report rep;
+  memset(&ssh, 0, sizeof(ssh));
+  strcpy(ssh.banner, "SSH-2.0-OpenSSH_10.5");
+  strcpy(ssh.kex, "mlkem768x25519-sha256,curve25519-sha256");
+  ssh.proofs[0].result = PQC_SSH_PROOF_PROVEN;
+  strcpy(ssh.proofs[0].host_key, "ssh-ed25519");
+
+  /* OpenSSH's name counts; its certificate form doesn't (the CA's signature may be classical). */
+  strcpy(ssh.host_keys, "ssh-mldsa44-ed25519-cert-v01@openssh.com,ssh-ed25519");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-host-key") == PQC_INFO && rep.verdict == PQC_KEX_READY);
+  CHECK(strcmp(pqc_ssh_host_key_kind_id("ssh-mldsa44-ed25519@openssh.com"), "pq") == 0);
+  CHECK(strcmp(pqc_ssh_host_key_kind_id("ssh-mldsa44-ed25519-cert-v01@openssh.com"), "classical") == 0);
+
+  strcpy(ssh.host_keys, "ssh-mldsa44-ed25519@openssh.com,ssh-ed25519");
+  ssh.host_key_proof.result = PQC_SSH_PROOF_PROVEN;
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-host-key") == PQC_PASS && strstr(find(&rep, "ssh-pq-host-key")->text, "signed a complete key exchange") != NULL);
+  CHECK(find(&rep, "ssh-pq-host-key-unproven") == NULL && rep.verdict == PQC_FULL);
+
+  ssh.host_key_proof.result = PQC_SSH_PROOF_FAILED; /* It no longer counts. */
+  strcpy(ssh.host_key_proof.error, "the host key's signature doesn't match the exchange");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-host-key-unproven") == PQC_FAIL && strstr(find(&rep, "ssh-pq-host-key-unproven")->text, "doesn't match") != NULL);
+  CHECK(severity(&rep, "ssh-pq-host-key") == PQC_INFO && rep.verdict == PQC_KEX_READY);
+  strcpy(ssh.host_keys, "ssh-mldsa44-ed25519@openssh.com,ssh-mldsa-87"); /* Another one, not checked, still counts. */
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-host-key-unproven") == PQC_FAIL && severity(&rep, "ssh-pq-host-key") == PQC_PASS);
+  CHECK(strcmp(find(&rep, "ssh-pq-host-key")->text, "A post-quantum host key is offered: ssh-mldsa-87") == 0 && rep.verdict == PQC_FULL);
+
+  /* Tried, but nothing completed: a claim, also when the name is listed twice. */
+  ssh.host_key_proof.result = PQC_SSH_PROOF_UNVERIFIED;
+  ssh.host_key_proof.error[0] = '\0';
+  strcpy(ssh.host_keys, "ssh-mldsa44-ed25519@openssh.com,ssh-mldsa44-ed25519@openssh.com");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-host-key") == PQC_WARN && find(&rep, "ssh-pq-host-key-unproven") == NULL);
+  strcpy(ssh.host_keys, "ssh-mldsa44-ed25519@openssh.com");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-host-key") == PQC_WARN && find(&rep, "ssh-pq-host-key-unproven") == NULL);
+  ssh.host_key_proof.result = PQC_SSH_PROOF_UNTESTED; /* Not tried: reported as before. */
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-host-key") == PQC_PASS);
+}
+
 static void test_quic(void) {
   struct pqc_facts f = good_site();
   struct pqc_report r;
@@ -1517,6 +1563,7 @@ int main(void) {
   test_ike_proof();
   test_unproven();
   test_ssh_kex_proof();
+  test_ssh_host_key_proof();
   test_quic();
   if (failures == 0)
     puts("test_pqc: all tests passed");

@@ -87,7 +87,7 @@ The EU and CNSA 2.0 rules are opposites on one point: the EU wants a hybrid, CNS
 | Deadlines of NIST, EO 14412, CNSA 2.0, NCSC, the EU, ASD and Chrome | Each policy | Yes, with `--policy`, since 10 December |
 | The origin server behind a CDN | NSA advisory, action 2 (implied) | Yes, with `--origin`, since 10 December |
 | HTTP/3 (QUIC) key exchange | NSA advisory, action 2 (implied) | Yes, with `--quic`, since 10 December |
-| SSH key exchange and host keys | NSA advisory, action 2; RFC 10042 | Yes, with `--ssh`; each RFC 10042 method (`mlkem768x25519-sha256`, `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384`) proven by a signed exchange |
+| SSH key exchange and host keys | NSA advisory, action 2; RFC 10042 | Yes, with `--ssh`; each RFC 10042 method (`mlkem768x25519-sha256`, `mlkem768nistp256-sha256`, `mlkem1024nistp384-sha384`) proven by a signed exchange, and OpenSSH's ML-DSA host key (`ssh-mldsa44-ed25519@openssh.com`) by a signature it makes |
 | IPsec (IKEv2) key exchange | NSA advisory, action 2; RFC 9370 | Yes, with `--ike`, from the proposal the responder chooses; with `--ike-prove` (since 11 December), proven by a complete exchange up to IKE_AUTH; not authentication |
 | Inventory, code signing, firmware, Wi-Fi, mitigation plans | NSA advisory, actions 1 and 3 to 6 | **Outside a network scan** |
 

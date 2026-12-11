@@ -19,6 +19,7 @@ Changes: The following are a list of changes
 		 > Add --ike-prove, which checks that a chosen ML-KEM key exchange completes, up to a failing IKE_AUTH (--ike)
 		 > Prove mlkem768nistp256-sha256 and mlkem1024nistp384-sha384 too; JSON kex_proof becomes the kex_proofs list (--ssh)
 		 > Send X25519MLKEM768 and X25519 key shares over QUIC, as browsers do (--quic)
+		 > Count OpenSSH's ssh-mldsa44-ed25519@openssh.com host key as post-quantum, and check its signature (--ssh)
 
 Version: 2.2.4-pqc1
 Date   : 08/12/2026

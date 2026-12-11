@@ -4,7 +4,8 @@ In the normal modes it can't do key exchange, so it hangs up once the client sen
 
 Usage: ssh_server.py <port> <banner> <kex list> <host key list> [mode]
 Modes: normal (default), preamble (text lines before the banner), no-kexinit, huge-packet, ssh1.
-Key exchange modes, up to the server's signed SSH_MSG_KEX_ECDH_REPLY, with an ssh-ed25519 host key: kex (the RFC 10042
+Key exchange modes, up to the server's signed SSH_MSG_KEX_ECDH_REPLY, with the host key the client chooses from the
+list (ssh-ed25519 or ssh-mldsa44-ed25519@openssh.com): kex (the RFC 10042
 hybrids, curve25519-sha256 and ecdh-sha2-nistp256/384), kex-compressed (NIST curve points sent compressed), and kex-bad
 (a hybrid signs an exchange hash made with the wrong shared secret, like a server whose ML-KEM is broken).
 Serves connections until it is killed.  Listens on 127.0.0.1 only.
@@ -91,22 +92,51 @@ class Reader:
         return packet[1:len(packet) - packet[0]]
 
 
-def first_name(payload):
-    """The first name of the key exchange list in a KEXINIT payload."""
-    n = struct.unpack(">I", payload[17:21])[0]
-    return payload[21:21 + n].decode("ascii").split(",")[0]
+def first_name(payload, index=0):
+    """The first name of a list in a KEXINIT payload: 0 for key exchange, 1 for host keys."""
+    pos = 17
+    for _ in range(index):
+        pos += 4 + struct.unpack(">I", payload[pos:pos + 4])[0]
+    n = struct.unpack(">I", payload[pos:pos + 4])[0]
+    return payload[pos + 4:pos + 4 + n].decode("ascii").split(",")[0]
 
 
-def key_exchange(conn, reader, banner, kex, mode):
+COMPOSITE = "ssh-mldsa44-ed25519@openssh.com"
+
+
+def host_key_and_signer(name):
+    """K_S, and a function signing H, for ssh-ed25519 or the ML-DSA-44 and Ed25519 composite
+    (draft-miller-sshm-mldsa44-ed25519-composite-sigs)."""
     from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import ec, ed25519, mlkem, x25519
+    from cryptography.hazmat.primitives.asymmetric import ed25519, mldsa
+
+    raw = (serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    ed = ed25519.Ed25519PrivateKey.generate()
+    if name != COMPOSITE:
+        return string(b"ssh-ed25519") + string(ed.public_key().public_bytes(*raw)), lambda h: string(b"ssh-ed25519") + string(ed.sign(h))
+    ml = mldsa.MLDSA44PrivateKey.generate()
+    label = b"COMPSIG-MLDSA44-Ed25519-SHA512"
+
+    def sign(h):
+        digest = hashes.Hash(hashes.SHA512())
+        digest.update(h)
+        m = b"CompositeAlgorithmSignatures2025" + label + b"\x00" + digest.finalize()
+        return string(COMPOSITE.encode()) + string(ml.sign(m, label) + ed.sign(m))
+
+    return string(COMPOSITE.encode()) + string(ml.public_key().public_bytes_raw() + ed.public_key().public_bytes(*raw)), sign
+
+
+def key_exchange(conn, reader, banner, kex, host_keys, mode):
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, mlkem, x25519
 
     v_c = reader.line()
-    i_s = kexinit_payload(kex, "ssh-ed25519")
+    i_s = kexinit_payload(kex, host_keys)
     conn.sendall(frame(i_s))
     i_c = reader.packet()
     name = first_name(i_c)
-    if i_c[:1] != b"\x14" or name not in KEX or name not in kex.split(","):
+    host_key_name = first_name(i_c, 1)
+    if i_c[:1] != b"\x14" or name not in KEX or name not in kex.split(",") or host_key_name not in host_keys.split(","):
         return
     size, curve, hash_name = KEX[name]
     init = reader.packet()
@@ -142,10 +172,9 @@ def key_exchange(conn, reader, banner, kex, mode):
             k_pq = bytes(b ^ 1 for b in k_pq)
         q_s, k = ct + my_point, string(hash_of(k_pq + k_cl))
 
-    host = ed25519.Ed25519PrivateKey.generate()
-    k_s = string(b"ssh-ed25519") + string(host.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))
+    k_s, sign = host_key_and_signer(host_key_name)
     h = hash_of(string(v_c) + string(banner.encode("ascii")) + string(i_c) + string(i_s) + string(k_s) + string(q_c) + string(q_s) + k)
-    sig = string(b"ssh-ed25519") + string(host.sign(h))
+    sig = sign(h)
     conn.sendall(frame(b"\x1f" + string(k_s) + string(q_s) + string(sig)))
     reader.need(len(reader.buf) + 1)  # Waits for the client to close.
 
@@ -159,7 +188,7 @@ def serve(conn, banner, kex, host_keys, mode):
     conn.sendall(banner.encode("ascii") + b"\r\n")
     if mode.startswith("kex"):
         conn.settimeout(5)
-        key_exchange(conn, Reader(conn), banner, kex, mode)
+        key_exchange(conn, Reader(conn), banner, kex, host_keys, mode)
         return
     if mode == "no-kexinit":
         return
