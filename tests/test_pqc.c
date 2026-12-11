@@ -1249,6 +1249,18 @@ static void test_ssh_kex_proof(void) {
   CHECK(severity(&rep, "ssh-pq-kex-unproven") == PQC_FAIL && rep.verdict == PQC_NOT_READY);
   CHECK(strstr(find(&rep, "ssh-pq-kex-unproven")->text, "mlkem768x25519-sha256 (the host key's signature doesn't match the exchange), mlkem1024nistp384-sha384 (the server's public key is invalid)") != NULL);
 
+  /* A name listed twice is still only a claim. */
+  memset(ssh.proofs, 0, sizeof(ssh.proofs));
+  ssh.proofs[2].result = PQC_SSH_PROOF_UNVERIFIED;
+  strcpy(ssh.kex, "mlkem1024nistp384-sha384,mlkem1024nistp384-sha384,curve25519-sha256");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_WARN);
+  ssh.proofs[0].result = PQC_SSH_PROOF_UNVERIFIED; /* Two names, each listed twice. */
+  strcpy(ssh.kex, "mlkem768x25519-sha256,mlkem1024nistp384-sha384,mlkem768x25519-sha256,mlkem1024nistp384-sha384");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_WARN);
+  strcpy(ssh.kex, "curve25519-sha256,mlkem768x25519-sha256,mlkem1024nistp384-sha384");
+
   /* A result for a key exchange the server doesn't offer is ignored. */
   memset(ssh.proofs, 0, sizeof(ssh.proofs));
   ssh.proofs[1].result = PQC_SSH_PROOF_FAILED;

@@ -1478,11 +1478,12 @@ void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *rep) {
   ssh_each(kex, ssh_kex_kind, SSH_WEAK, weak, sizeof(weak), &n_weak);
   ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_PQ_SIG, pq_keys, sizeof(pq_keys), &n_pq_keys);
   ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_WEAK, weak_keys, sizeof(weak_keys), &n_weak_keys);
-  /* Every RFC 10042 key exchange left was tried, and none could be completed either way. */
-  int n_unverified = 0;
+  /* Whether any RFC 10042 key exchange left was not tried.  Decided by name, not by count: a server can list a name
+     twice. */
+  int untested = 0;
   for (int i = 0; i < PQC_SSH_PROVED_KEX; i++)
-    if (ssh->proofs[i].result == PQC_SSH_PROOF_UNVERIFIED && ssh_list_has(kex, pqc_ssh_proved_kex[i]))
-      n_unverified++;
+    if (ssh->proofs[i].result == PQC_SSH_PROOF_UNTESTED && ssh_list_has(kex, pqc_ssh_proved_kex[i]))
+      untested = 1;
   free(without);
   int pq_kex = n_mlkem + n_draft + n_sntrup > 0;
 
@@ -1495,7 +1496,7 @@ void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *rep) {
   if (n_mlkem > 0 && proven >= 0)
     add(rep, "ssh-pq-key-exchange", PQC_PASS, NULL, NULL, "Post-quantum key exchange is offered: %s. A complete %s exchange was signed by the %s host key", mlkem,
         pqc_ssh_proved_kex[proven], ssh->proofs[proven].host_key);
-  else if (n_mlkem > 0 && n_unverified == n_mlkem)
+  else if (n_mlkem > 0 && !untested) /* Each one left was tried, and none could be completed either way. */
     add(rep, "ssh-pq-key-exchange", PQC_WARN, "Scan again later. If it persists, check that the server completes key exchange for clients, and offers an ssh-ed25519, ECDSA or rsa-sha2 host key.", NULL,
         "Post-quantum key exchange is offered (%s), but no exchange with it could be completed to verify it", mlkem);
   else if (n_mlkem > 0)
