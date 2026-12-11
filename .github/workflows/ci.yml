@@ -33,6 +33,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -qq openssh-server libxml2-utils
+          # The --ike-prove tests need ML-KEM in Python's cryptography; Ubuntu's package is too old.
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q 'cryptography==51.0.1'
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
           LIB=$(dirname $(find /opt/openssl35 -name 'libcrypto.so.3' | head -1))
           LD_LIBRARY_PATH=$LIB OPENSSL=/opt/openssl35/bin/openssl make -o sslscan check  # Tests the static build above, without rebuilding it.
         env:
