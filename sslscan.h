@@ -83,8 +83,8 @@
     json_add_format(options->json ? json_get_array(options->json, "errors") : options->jsonErrors, NULL, format, ##__VA_ARGS__); \
   } while (0)
 
-/* Calls close() on a file descriptor, then sets it to zero to prevent accidental re-use. */
-#define CLOSE(fd) { if ((fd) != -1) { close((fd)); (fd) = -1; } }
+/* Closes a file descriptor and sets it to -1.  Never closes 0: tcpConnect() returns 0 on failure, and closing stdin would let the next socket become fd 0, which callers would then mistake for a failed connection. */
+#define CLOSE(fd) { if ((fd) > 0) { close((fd)); } (fd) = -1; }
 
 /* Calls free() on a pointer, then explicitly sets it to NULL to avoid use-after-free. */
 #define FREE(ptr) { free((ptr)); (ptr) = NULL; }

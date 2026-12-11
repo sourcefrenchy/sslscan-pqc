@@ -5675,6 +5675,8 @@ unsigned int checkIfTLSVersionIsSupported_Backup(struct sslCheckOptions *options
 
   int ret = false;
   int version = -1;
+  int socketDescriptor = -1;
+  SSL *ssl = NULL;
   const SSL_METHOD *sslMethod = NULL;
 
   /* Determine the right client method, ciphersuite list, and TLS version we need to work with. */
@@ -5700,7 +5702,7 @@ unsigned int checkIfTLSVersionIsSupported_Backup(struct sslCheckOptions *options
   printf_verbose("Using fallback method for checking if %s is supported.\n", getPrintableTLSName(tls_version));
 
   /* Connect to the target host. */
-  int socketDescriptor = tcpConnect(options);
+  socketDescriptor = tcpConnect(options);
   if (socketDescriptor == 0) {
     printf_verbose("%s: failed to connect to target.\n", __func__);
     goto done;
@@ -5731,7 +5733,7 @@ unsigned int checkIfTLSVersionIsSupported_Backup(struct sslCheckOptions *options
   }
 
   /* Create the SSL object. */
-  SSL *ssl = new_SSL(options->ctx);
+  ssl = new_SSL(options->ctx);
   if (ssl == NULL) {
     printf_verbose("%s: failed to create SSL object.\n", __func__);
     goto done;
