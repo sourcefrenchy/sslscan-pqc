@@ -10,7 +10,7 @@ jobs:
       matrix:
         cc: [clang, gcc]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: build with ${{ matrix.cc }}
         run: |
           # Since ubuntu-latest does not ship with OpenSSL >= v3.5, dynamic linking will fail unless we build and install it.
@@ -44,7 +44,7 @@ jobs:
   build_mingw:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: install mingw-w64
         run: |
           sudo apt-get update -qq
