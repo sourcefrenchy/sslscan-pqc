@@ -3,7 +3,8 @@
 
 usage: ssh_tamper_proxy.py LISTEN_PORT SERVER_PORT
 
-When the client's SSH_MSG_KEX_ECDH_INIT carries an mlkem768x25519-sha256 value (1216 bytes), it changes one byte of
+When the client's SSH_MSG_KEX_ECDH_INIT carries the value of an RFC 10042 key exchange (1216 bytes for
+mlkem768x25519-sha256, 1249 for mlkem768nistp256-sha256, 1665 for mlkem1024nistp384-sha384), it changes one byte of
 the ML-KEM ciphertext in the server's SSH_MSG_KEX_ECDH_REPLY.  The client then derives another shared secret, and the
 server's signature doesn't match it: like a server that offers ML-KEM but can't complete the exchange.  Classical
 exchanges pass unchanged.  Only works before encryption starts, which is all the scanner needs.
@@ -54,7 +55,7 @@ def client_to_server(client, server, state):
             for kind, unit in stream.feed(data):
                 if kind == "packet":
                     p = payload_of(unit)
-                    if p[:1] == b"\x1e" and len(p) >= 5 and struct.unpack(">I", p[1:5])[0] == 1216:
+                    if p[:1] == b"\x1e" and len(p) >= 5 and struct.unpack(">I", p[1:5])[0] in (1216, 1249, 1665):
                         state["mlkem"] = True
                 server.sendall(unit)
     except OSError:

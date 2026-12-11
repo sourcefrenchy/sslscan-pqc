@@ -362,6 +362,31 @@ ssh_scan "SSH, markup in a banner without KEXINIT" 'SSH-2.0-x]]></error><evil>' 
 expect '<ssh verdict="inconclusive" banner="SSH-2.0-x]]&gt;&lt;/error&gt;&lt;evil&gt;" />'
 refuse '<evil'
 
+# Complete key exchanges with tests/ssh_server.py: every RFC 10042 hybrid, NIST points sent compressed, and a server
+# whose hybrid exchanges can't complete while classical ones (X25519, P-256 or P-384) still do.
+if python3 -c 'from cryptography.hazmat.primitives.asymmetric import mlkem; mlkem.MLKEM1024PrivateKey.generate()' 2>/dev/null; then
+  ssh_scan "SSH, every RFC 10042 key exchange proven" "SSH-2.0-test" "mlkem768x25519-sha256,mlkem768nistp256-sha256,mlkem1024nistp384-sha384,curve25519-sha256" "ssh-ed25519" kex
+  expect '<ssh-kex-proof kex="mlkem768x25519-sha256" result="proven" host-key="ssh-ed25519" />' \
+    '<ssh-kex-proof kex="mlkem768nistp256-sha256" result="proven" host-key="ssh-ed25519" />' \
+    '<ssh-kex-proof kex="mlkem1024nistp384-sha384" result="proven" host-key="ssh-ed25519" />' \
+    'id="ssh-pq-key-exchange" severity="pass"' '<ssh verdict="key-exchange-ready"'
+  refuse 'id="ssh-pq-kex-unproven"'
+  ssh_scan "SSH, compressed NIST points" "SSH-2.0-test" "mlkem1024nistp384-sha384,mlkem768nistp256-sha256" "ssh-ed25519" kex-compressed
+  expect '<ssh-kex-proof kex="mlkem1024nistp384-sha384" result="proven" host-key="ssh-ed25519" />' \
+    '<ssh-kex-proof kex="mlkem768nistp256-sha256" result="proven" host-key="ssh-ed25519" />'
+  for control in curve25519-sha256 ecdh-sha2-nistp256 ecdh-sha2-nistp384; do
+    ssh_scan "SSH, broken hybrids, $control completes" "SSH-2.0-test" "mlkem768nistp256-sha256,mlkem1024nistp384-sha384,$control" "ssh-ed25519" kex-bad
+    expect '<ssh-kex-proof kex="mlkem768nistp256-sha256" result="failed" error="the host key'"'"'s signature doesn'"'"'t match the exchange" />' \
+      '<ssh-kex-proof kex="mlkem1024nistp384-sha384" result="failed"' 'id="ssh-pq-kex-unproven" severity="fail"' \
+      'id="ssh-pq-key-exchange" severity="fail"' '<ssh verdict="not-ready"'
+  done
+  ssh_scan "SSH, broken hybrid, nothing to compare with" "SSH-2.0-test" "mlkem1024nistp384-sha384" "ssh-ed25519" kex-bad
+  expect '<ssh-kex-proof kex="mlkem1024nistp384-sha384" result="unverified" />' 'id="ssh-pq-key-exchange" severity="warn"'
+  refuse 'id="ssh-pq-kex-unproven"'
+else
+  echo "test_pqc_scan: the Python cryptography package has no ML-KEM-1024, skipping the SSH key exchange tests"
+fi
+
 NAME="SSH, not an SSH server"
 PORT=$((PORT + 1))
 $OPENSSL s_server -accept "$PORT" -quiet $(chain p384) >/dev/null 2>&1 & SERVER=$!
@@ -414,6 +439,27 @@ if [ -n "$SSHD" ] && command -v ssh-keygen >/dev/null; then
       else
         expect '<ssh-kex-proof kex="mlkem768x25519-sha256" result="failed" error="the host key'"'"'s signature doesn'"'"'t match the exchange" />' \
           'id="ssh-pq-kex-unproven" severity="fail"' 'id="ssh-pq-key-exchange" severity="fail"' '<ssh verdict="not-ready"'
+      fi
+      kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
+    done
+  fi
+
+  # mlkem768nistp256-sha256 (OpenSSH 10.5 has it), with ecdh-sha2-nistp256 to compare with.
+  if "$SSHD" -G -f /dev/null -h "$DIR/ssh_host_key" -o KexAlgorithms=mlkem768nistp256-sha256 >/dev/null 2>&1; then
+    [ -f "$DIR/ssh_host_ecdsa" ] || ssh-keygen -q -t ecdsa -b 384 -N '' -f "$DIR/ssh_host_ecdsa"
+    for result in proven failed; do
+      NAME="real sshd, mlkem768nistp256-sha256 $result"
+      PORT=$((PORT + 2))
+      "$SSHD" -D -e -f /dev/null -p "$((PORT - 1))" -h "$DIR/ssh_host_ecdsa" -o PidFile=none -o ListenAddress=127.0.0.1 \
+        -o KexAlgorithms=mlkem768nistp256-sha256,ecdh-sha2-nistp256 2>"$DIR/sshd.log" & SERVER=$!
+      target=$((PORT - 1))
+      if [ "$result" = failed ]; then python3 tests/ssh_tamper_proxy.py "$PORT" "$((PORT - 1))" & EXTRA=$!; target=$PORT; fi
+      for _ in $(seq 50); do python3 -c "import socket; socket.create_connection(('127.0.0.1', $target), 1)" 2>/dev/null && break; sleep 0.1; done
+      run "$DIR/none" --ssh "127.0.0.1:$target"
+      if [ "$result" = proven ]; then
+        expect '<ssh-kex-proof kex="mlkem768nistp256-sha256" result="proven" host-key="ecdsa-sha2-nistp384" />' '<ssh verdict="key-exchange-ready"'
+      else
+        expect '<ssh-kex-proof kex="mlkem768nistp256-sha256" result="failed"' 'id="ssh-pq-kex-unproven" severity="fail"' '<ssh verdict="not-ready"'
       fi
       kill $SERVER $EXTRA 2>/dev/null; wait $SERVER $EXTRA 2>/dev/null; SERVER=; EXTRA=
     done

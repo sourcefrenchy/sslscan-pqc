@@ -230,18 +230,24 @@ struct pqc_server_hello {
 /* The largest SSH packet sslscan reads (RFC 4253, section 6.1).  Each list below can hold a whole one. */
 #define PQC_SSH_MAX_PACKET 35000
 
+/* The key exchanges whose completion sslscan checks: the three of RFC 10042. */
+#define PQC_SSH_PROVED_KEX 3
+extern const char *const pqc_ssh_proved_kex[PQC_SSH_PROVED_KEX];
+
 struct pqc_ssh {
   char banner[256];       /* Made safe to print. */
   char kex[PQC_SSH_MAX_PACKET];
   char host_keys[PQC_SSH_MAX_PACKET];
   char ciphers[PQC_SSH_MAX_PACKET]; /* Server to client. */
   char macs[PQC_SSH_MAX_PACKET];    /* Server to client. */
-  int kex_proof;          /* enum pqc_ssh_proof, for mlkem768x25519-sha256. */
-  char proof_host_key[64];  /* The host key algorithm that signed it. */
-  char proof_error[128];    /* Why it failed. */
+  struct pqc_ssh_proof_result {
+    int result;             /* enum pqc_ssh_proof. */
+    char host_key[64];      /* The host key algorithm that signed it. */
+    char error[128];        /* Why it failed. */
+  } proofs[PQC_SSH_PROVED_KEX]; /* In the order of pqc_ssh_proved_kex. */
 };
 
-/* Whether a complete mlkem768x25519-sha256 key exchange was signed by the server's host key. */
+/* Whether a complete key exchange was signed by the server's host key. */
 enum pqc_ssh_proof { PQC_SSH_PROOF_UNTESTED, PQC_SSH_PROOF_PROVEN, PQC_SSH_PROOF_FAILED,
                      PQC_SSH_PROOF_UNVERIFIED /* Tried, but no exchange completed either way. */ };
 

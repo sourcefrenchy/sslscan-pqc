@@ -1419,20 +1419,50 @@ static int openssh_version(const char *banner, int *major, int *minor) {
   return 1;
 }
 
+const char *const pqc_ssh_proved_kex[PQC_SSH_PROVED_KEX] = {"mlkem768x25519-sha256", "mlkem768nistp256-sha256", "mlkem1024nistp384-sha384"};
+
+/* Whether a comma-separated list holds 'name'. */
+static int ssh_list_has(const char *list, const char *name) {
+  size_t len = strlen(name);
+  for (const char *p = list; *p;) {
+    size_t n = strcspn(p, ",");
+    if (n == len && strncmp(p, name, n) == 0)
+      return 1;
+    p += n + (p[n] == ',');
+  }
+  return 0;
+}
+
 void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *rep) {
   char mlkem[512] = "", draft[256] = "", sntrup[256] = "", classical[1024] = "", weak[512] = "", pq_keys[256] = "", weak_keys[256] = "";
   int n_mlkem = 0, n_draft = 0, n_sntrup = 0, n_classical = 0, n_weak = 0, n_pq_keys = 0, n_weak_keys = 0, major, minor;
 
   memset(rep, 0, sizeof(*rep));
   /* A key exchange that is offered but doesn't complete doesn't count. */
-  static const char proved[] = "mlkem768x25519-sha256";
+  char failed[3 * 64] = "", failed_why[3 * 200] = "";
+  int n_failed = 0, failed_i = -1, proven = -1;
+  for (int i = 0; i < PQC_SSH_PROVED_KEX; i++) {
+    const struct pqc_ssh_proof_result *r = &ssh->proofs[i];
+    if (r->result == PQC_SSH_PROOF_FAILED && ssh_list_has(ssh->kex, pqc_ssh_proved_kex[i])) {
+      size_t used = strlen(failed), used_why = strlen(failed_why);
+      snprintf(failed + used, sizeof(failed) - used, "%s%s", n_failed ? ", " : "", pqc_ssh_proved_kex[i]);
+      snprintf(failed_why + used_why, sizeof(failed_why) - used_why, "%s%s (%s)", n_failed ? ", " : "", pqc_ssh_proved_kex[i], r->error);
+      n_failed++;
+      failed_i = i;
+    } else if (r->result == PQC_SSH_PROOF_PROVEN && proven < 0 && ssh_list_has(ssh->kex, pqc_ssh_proved_kex[i]))
+      proven = i;
+  }
   const char *kex = ssh->kex;
   char *without = NULL;
-  if (ssh->kex_proof == PQC_SSH_PROOF_FAILED && (without = malloc(strlen(ssh->kex) + 1)) != NULL) {
+  if (n_failed > 0 && (without = malloc(strlen(ssh->kex) + 1)) != NULL) {
     without[0] = '\0';
     for (const char *p = ssh->kex; *p;) {
       size_t n = strcspn(p, ",");
-      if (n != sizeof(proved) - 1 || strncmp(p, proved, n) != 0) {
+      int drop = 0;
+      for (int i = 0; i < PQC_SSH_PROVED_KEX; i++)
+        if (ssh->proofs[i].result == PQC_SSH_PROOF_FAILED && n == strlen(pqc_ssh_proved_kex[i]) && strncmp(p, pqc_ssh_proved_kex[i], n) == 0)
+          drop = 1;
+      if (!drop) {
         if (without[0])
           strcat(without, ",");
         strncat(without, p, n);
@@ -1448,15 +1478,24 @@ void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *rep) {
   ssh_each(kex, ssh_kex_kind, SSH_WEAK, weak, sizeof(weak), &n_weak);
   ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_PQ_SIG, pq_keys, sizeof(pq_keys), &n_pq_keys);
   ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_WEAK, weak_keys, sizeof(weak_keys), &n_weak_keys);
+  /* Every RFC 10042 key exchange left was tried, and none could be completed either way. */
+  int n_unverified = 0;
+  for (int i = 0; i < PQC_SSH_PROVED_KEX; i++)
+    if (ssh->proofs[i].result == PQC_SSH_PROOF_UNVERIFIED && ssh_list_has(kex, pqc_ssh_proved_kex[i]))
+      n_unverified++;
   free(without);
   int pq_kex = n_mlkem + n_draft + n_sntrup > 0;
 
-  if (ssh->kex_proof == PQC_SSH_PROOF_FAILED)
-    add(rep, "ssh-pq-kex-unproven", PQC_FAIL, "Check the SSH server and anything in front of it: clients that choose mlkem768x25519-sha256 can't connect, and it is not counted here.", "RFC 10042",
-        "mlkem768x25519-sha256 is offered, but no exchange with it completes, while a classical one does (%s)", ssh->proof_error);
-  if (n_mlkem > 0 && ssh->kex_proof == PQC_SSH_PROOF_PROVEN)
-    add(rep, "ssh-pq-key-exchange", PQC_PASS, NULL, NULL, "Post-quantum key exchange is offered: %s. A complete mlkem768x25519-sha256 exchange was signed by the %s host key", mlkem, ssh->proof_host_key);
-  else if (n_mlkem > 0 && ssh->kex_proof == PQC_SSH_PROOF_UNVERIFIED && n_mlkem == 1 && strcmp(mlkem, "mlkem768x25519-sha256") == 0)
+  if (n_failed == 1)
+    add(rep, "ssh-pq-kex-unproven", PQC_FAIL, "Check the SSH server and anything in front of it: clients that choose it can't connect, and it is not counted here.", "RFC 10042",
+        "%s is offered, but no exchange with it completes, while a classical one does (%s)", failed, ssh->proofs[failed_i].error);
+  else if (n_failed > 1)
+    add(rep, "ssh-pq-kex-unproven", PQC_FAIL, "Check the SSH server and anything in front of it: clients that choose them can't connect, and they are not counted here.", "RFC 10042",
+        "These are offered, but no exchange with them completes, while a classical one does: %s", failed_why);
+  if (n_mlkem > 0 && proven >= 0)
+    add(rep, "ssh-pq-key-exchange", PQC_PASS, NULL, NULL, "Post-quantum key exchange is offered: %s. A complete %s exchange was signed by the %s host key", mlkem,
+        pqc_ssh_proved_kex[proven], ssh->proofs[proven].host_key);
+  else if (n_mlkem > 0 && n_unverified == n_mlkem)
     add(rep, "ssh-pq-key-exchange", PQC_WARN, "Scan again later. If it persists, check that the server completes key exchange for clients, and offers an ssh-ed25519, ECDSA or rsa-sha2 host key.", NULL,
         "Post-quantum key exchange is offered (%s), but no exchange with it could be completed to verify it", mlkem);
   else if (n_mlkem > 0)

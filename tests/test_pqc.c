@@ -1199,36 +1199,62 @@ static void test_ssh_kex_proof(void) {
   strcpy(ssh.banner, "SSH-2.0-OpenSSH_10.0");
   strcpy(ssh.kex, "mlkem768x25519-sha256,curve25519-sha256");
   strcpy(ssh.host_keys, "ssh-ed25519");
-  ssh.kex_proof = PQC_SSH_PROOF_PROVEN;
-  strcpy(ssh.proof_host_key, "ssh-ed25519");
+  ssh.proofs[0].result = PQC_SSH_PROOF_PROVEN; /* mlkem768x25519-sha256 */
+  strcpy(ssh.proofs[0].host_key, "ssh-ed25519");
   pqc_ssh_assess(&ssh, &rep);
   CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_PASS && strstr(find(&rep, "ssh-pq-key-exchange")->text, "signed by the ssh-ed25519") != NULL);
   CHECK(find(&rep, "ssh-pq-kex-unproven") == NULL && rep.verdict == PQC_KEX_READY);
 
-  ssh.kex_proof = PQC_SSH_PROOF_FAILED; /* It no longer counts... */
-  ssh.proof_host_key[0] = '\0';
-  strcpy(ssh.proof_error, "the host key's signature doesn't match the exchange");
+  ssh.proofs[0].result = PQC_SSH_PROOF_FAILED; /* It no longer counts... */
+  ssh.proofs[0].host_key[0] = '\0';
+  strcpy(ssh.proofs[0].error, "the host key's signature doesn't match the exchange");
   pqc_ssh_assess(&ssh, &rep);
   CHECK(severity(&rep, "ssh-pq-kex-unproven") == PQC_FAIL && strstr(find(&rep, "ssh-pq-kex-unproven")->text, "doesn't match") != NULL);
+  CHECK(strstr(find(&rep, "ssh-pq-kex-unproven")->text, "mlkem768x25519-sha256 is offered") != NULL);
   CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_FAIL && rep.verdict == PQC_NOT_READY);
   CHECK(find(&rep, "ssh-classical-fallback") == NULL);
 
   /* Tried, but nothing completed: a hostile or broken server can force this, so it is not a pass. */
-  ssh.kex_proof = PQC_SSH_PROOF_UNVERIFIED;
-  ssh.proof_error[0] = '\0';
+  ssh.proofs[0].result = PQC_SSH_PROOF_UNVERIFIED;
+  ssh.proofs[0].error[0] = '\0';
   pqc_ssh_assess(&ssh, &rep);
   CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_WARN && find(&rep, "ssh-pq-kex-unproven") == NULL);
   CHECK(strstr(find(&rep, "ssh-pq-key-exchange")->text, "could be completed to verify") != NULL);
-  ssh.kex_proof = PQC_SSH_PROOF_UNTESTED; /* Not tried (no proof run): the offer is reported as before. */
+  ssh.proofs[0].result = PQC_SSH_PROOF_UNTESTED; /* Not tried (no proof run): the offer is reported as before. */
   pqc_ssh_assess(&ssh, &rep);
   CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_PASS);
 
-  ssh.kex_proof = PQC_SSH_PROOF_FAILED;
-  strcpy(ssh.proof_error, "the host key's signature doesn't match the exchange");
-  strcpy(ssh.kex, "curve25519-sha256,mlkem768x25519-sha256,mlkem1024nistp384-sha384"); /* ...but the other ML-KEM one does. */
+  /* One fails, but another ML-KEM one is proven. */
+  ssh.proofs[0].result = PQC_SSH_PROOF_FAILED;
+  strcpy(ssh.proofs[0].error, "the host key's signature doesn't match the exchange");
+  ssh.proofs[2].result = PQC_SSH_PROOF_PROVEN; /* mlkem1024nistp384-sha384 */
+  strcpy(ssh.proofs[2].host_key, "ecdsa-sha2-nistp384");
+  strcpy(ssh.kex, "curve25519-sha256,mlkem768x25519-sha256,mlkem1024nistp384-sha384");
   pqc_ssh_assess(&ssh, &rep);
   CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_PASS && strstr(find(&rep, "ssh-pq-key-exchange")->text, "mlkem768x25519") == NULL);
+  CHECK(strstr(find(&rep, "ssh-pq-key-exchange")->text, "A complete mlkem1024nistp384-sha384 exchange was signed by the ecdsa-sha2-nistp384") != NULL);
   CHECK(severity(&rep, "ssh-pq-kex-unproven") == PQC_FAIL && rep.verdict == PQC_KEX_READY);
+
+  /* One fails, and the other could not be verified: the claim left is a warning. */
+  ssh.proofs[2].result = PQC_SSH_PROOF_UNVERIFIED;
+  ssh.proofs[2].host_key[0] = '\0';
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-key-exchange") == PQC_WARN && severity(&rep, "ssh-pq-kex-unproven") == PQC_FAIL);
+  CHECK(strstr(find(&rep, "ssh-pq-key-exchange")->text, "(mlkem1024nistp384-sha384)") != NULL && rep.verdict == PQC_KEX_READY);
+
+  /* Both fail: one finding names each, and nothing post-quantum is left. */
+  ssh.proofs[2].result = PQC_SSH_PROOF_FAILED;
+  strcpy(ssh.proofs[2].error, "the server's public key is invalid");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-kex-unproven") == PQC_FAIL && rep.verdict == PQC_NOT_READY);
+  CHECK(strstr(find(&rep, "ssh-pq-kex-unproven")->text, "mlkem768x25519-sha256 (the host key's signature doesn't match the exchange), mlkem1024nistp384-sha384 (the server's public key is invalid)") != NULL);
+
+  /* A result for a key exchange the server doesn't offer is ignored. */
+  memset(ssh.proofs, 0, sizeof(ssh.proofs));
+  ssh.proofs[1].result = PQC_SSH_PROOF_FAILED;
+  strcpy(ssh.proofs[1].error, "x");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(find(&rep, "ssh-pq-kex-unproven") == NULL && severity(&rep, "ssh-pq-key-exchange") == PQC_PASS);
 }
 
 static void test_quic(void) {
