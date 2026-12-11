@@ -1339,6 +1339,97 @@ static void test_ike(void) {
   CHECK(strcmp(pqc_ike_transform_name(1, 9999), "unknown") == 0);
 }
 
+/* A protected response: header, then an Encrypted payload whose first inner payload is a Notify. */
+static size_t ike_protected(unsigned char *m, const unsigned char spi_i[8], const unsigned char spi_r[8], int exchange, uint32_t id, int flags) {
+  memcpy(m, spi_i, 8);
+  memcpy(m + 8, spi_r, 8);
+  m[16] = 46; m[17] = 0x20; m[18] = (unsigned char)exchange; m[19] = (unsigned char)flags;
+  for (int i = 0; i < 4; i++)
+    m[20 + i] = (unsigned char)(id >> (24 - 8 * i));
+  size_t n = 28 + 4 + 40;
+  m[24] = 0; m[25] = 0; m[26] = 0; m[27] = (unsigned char)n;
+  m[28] = 41; m[29] = 0; m[30] = 0; m[31] = 44;
+  memset(m + 32, 0xab, 40);
+  return n;
+}
+
+static void test_ike_proof(void) {
+  const unsigned char spi[8] = {1, 2, 3, 4, 5, 6, 7, 8}, spi_r[8] = {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11};
+  unsigned char m[256];
+  size_t pos = 0;
+
+  size_t n = ike_protected(m, spi, spi_r, 35, 2, 0x20);
+  CHECK(pqc_ike_find_encrypted(m, n, spi, spi_r, 35, 2, &pos) && pos == 28);
+  for (size_t cut = 0; cut < n; cut++)
+    CHECK(!pqc_ike_find_encrypted(m, cut, spi, spi_r, 35, 2, &pos));
+  CHECK(!pqc_ike_find_encrypted(m, n, spi, spi_r, 35, 1, &pos));   /* Another message. */
+  CHECK(!pqc_ike_find_encrypted(m, n, spi, spi_r, 43, 2, &pos));   /* Another exchange. */
+  CHECK(!pqc_ike_find_encrypted(m, n, spi_r, spi_r, 35, 2, &pos)); /* Someone else's SA. */
+  CHECK(!pqc_ike_find_encrypted(m, n, spi, spi, 35, 2, &pos));
+  n = ike_protected(m, spi, spi_r, 35, 2, 0x28); /* From an initiator: a request, not our response. */
+  CHECK(!pqc_ike_find_encrypted(m, n, spi, spi_r, 35, 2, &pos));
+  n = ike_protected(m, spi, spi_r, 35, 2, 0x00);
+  CHECK(!pqc_ike_find_encrypted(m, n, spi, spi_r, 35, 2, &pos));
+  n = ike_protected(m, spi, spi_r, 35, 2, 0x20);
+  m[31] = 40; /* SK ends before the message does: it must be last. */
+  CHECK(!pqc_ike_find_encrypted(m, n, spi, spi_r, 35, 2, &pos));
+  m[31] = 50; /* Runs past the end. */
+  CHECK(!pqc_ike_find_encrypted(m, n, spi, spi_r, 35, 2, &pos));
+  n = ike_protected(m, spi, spi_r, 35, 2, 0x20);
+  m[16] = 41; /* No SK at all. */
+  CHECK(!pqc_ike_find_encrypted(m, n, spi, spi_r, 35, 2, &pos));
+
+  /* Decrypted payloads: Notify (8), then KE (8). */
+  const unsigned char inner[] = {34, 0, 0, 8, 0, 0, 0, 24, 0, 0, 0, 8, 0, 36, 0, 0};
+  const unsigned char *body = NULL;
+  size_t len = 0;
+  CHECK(pqc_ike_inner_payload(inner, sizeof(inner), 41, 34, &body, &len) == 1 && body == inner + 12 && len == 4);
+  CHECK(pqc_ike_inner_payload(inner, sizeof(inner), 41, 41, &body, &len) == 1 && body == inner + 4 && len == 4);
+  CHECK(pqc_ike_inner_payload(inner, sizeof(inner), 41, 39, &body, &len) == 0);
+  for (size_t cut = 0; cut < sizeof(inner); cut++)
+    CHECK(pqc_ike_inner_payload(inner, cut, 41, 34, &body, &len) == -1);
+  unsigned char bad[sizeof(inner)];
+  memcpy(bad, inner, sizeof(bad));
+  bad[3] = 3; /* Shorter than a payload header. */
+  CHECK(pqc_ike_inner_payload(bad, sizeof(bad), 41, 34, &body, &len) == -1);
+
+  /* What the proof does to the assessment. */
+  static const uint16_t pq[][2] = {{1, 20}, {2, 6}, {4, 31}, {6, IKE_KE_MLKEM768}};
+  static const uint16_t intermediate[] = {IKE_NOTIFY_INTERMEDIATE_EXCHANGE_SUPPORTED};
+  struct pqc_ike_reply ike;
+  struct pqc_report r;
+  n = ike_response(m, spi, pq, 4, intermediate, 1);
+  CHECK(pqc_ike_parse_response(m, n, spi, &ike) && memcmp(ike.spi_r, spi_r, 8) == 0);
+
+  pqc_ike_assess(&ike, &r); /* Not tried: the choice is taken at its word. */
+  CHECK(severity(&r, "ike-pq-key-exchange") == PQC_PASS && strstr(find(&r, "ike-pq-key-exchange")->text, "protected") == NULL);
+
+  ike.proof = PQC_SSH_PROOF_PROVEN;
+  pqc_ike_assess(&ike, &r);
+  CHECK(severity(&r, "ike-pq-key-exchange") == PQC_PASS && r.verdict == PQC_KEX_READY && find(&r, "ike-pq-kex-unproven") == NULL);
+  CHECK(strstr(find(&r, "ike-pq-key-exchange")->text, "IKE_AUTH response was protected with keys from it") != NULL);
+
+  ike.proof = PQC_SSH_PROOF_UNVERIFIED;
+  snprintf(ike.proof_error, sizeof(ike.proof_error), "no answer to IKE_AUTH");
+  pqc_ike_assess(&ike, &r);
+  CHECK(severity(&r, "ike-pq-key-exchange") == PQC_WARN && r.verdict == PQC_KEX_READY);
+  CHECK(strstr(find(&r, "ike-pq-key-exchange")->text, "no answer to IKE_AUTH") != NULL);
+
+  ike.proof = PQC_SSH_PROOF_FAILED;
+  snprintf(ike.proof_error, sizeof(ike.proof_error), "the IKE_AUTH response uses the keys from before ML-KEM-768");
+  pqc_ike_assess(&ike, &r);
+  CHECK(severity(&r, "ike-pq-kex-unproven") == PQC_FAIL && severity(&r, "ike-pq-key-exchange") == PQC_FAIL && r.verdict == PQC_NOT_READY);
+  CHECK(strstr(find(&r, "ike-pq-kex-unproven")->text, "keys from before ML-KEM-768") != NULL);
+  CHECK(pqc_finding_id_known("ike-pq-kex-unproven"));
+
+  static const uint16_t classical[][2] = {{1, 12}, {2, 5}, {3, 12}, {4, 19}};
+  n = ike_response(m, spi, classical, 4, NULL, 0);
+  CHECK(pqc_ike_parse_response(m, n, spi, &ike));
+  ike.proof = PQC_SSH_PROOF_FAILED; /* Nothing to take away: no second FAIL. */
+  pqc_ike_assess(&ike, &r);
+  CHECK(find(&r, "ike-pq-kex-unproven") == NULL && severity(&r, "ike-pq-key-exchange") == PQC_FAIL);
+}
+
 int main(void) {
   struct tm tm = *gmtime(&(time_t){PQC_CHROME_P256_DEADLINE});
   CHECK(tm.tm_year == 127 && tm.tm_mon == 2 && tm.tm_mday == 15 && tm.tm_hour == 0);
@@ -1385,6 +1476,7 @@ int main(void) {
   test_certificate_lifetime();
   test_origin();
   test_ike();
+  test_ike_proof();
   test_unproven();
   test_ssh_kex_proof();
   test_quic();

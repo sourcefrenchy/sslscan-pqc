@@ -545,6 +545,34 @@ for mode in pq classical cookie none garbage partial; do
   esac
 done
 
+# --ike-prove, against a responder with real keys (it needs the Python cryptography package with ML-KEM).
+if python3 -c 'from cryptography.hazmat.primitives.asymmetric import mlkem; mlkem.MLKEM768PrivateKey.generate()' 2>/dev/null; then
+  for mode in prove-gcm prove-cbc prove-pure prove-liar prove-silent prove-refuse prove-junk; do
+    NAME="--ike-prove $mode"
+    PORT=$((PORT + 1))
+    python3 tests/ike_responder.py "$PORT" "$mode" & EXTRA=$!
+    sleep 0.5
+    run none --ike --ike-prove --fail-on=not-ready "127.0.0.1:$PORT"
+    kill $EXTRA 2>/dev/null; wait $EXTRA 2>/dev/null; EXTRA=
+    case $mode in
+      prove-gcm|prove-cbc|prove-junk) expect_exit 0; expect '<ike-kex-proof kex="ML-KEM-768" result="proven" notify="24" />' 'id="ike-pq-key-exchange" severity="pass" text="IKEv2 negotiates ML-KEM-768 as additional key exchange 1, after Curve25519 (RFC 9370). The responder' ;;
+      prove-pure) expect_exit 0; expect '<ike-kex-proof kex="ML-KEM-768" result="proven" notify="24" />' 'as its only key exchange. The responder' ;;
+      prove-liar) expect_exit 3; expect 'result="failed"' 'error="the IKE_AUTH response uses the keys from before ML-KEM-768"' 'id="ike-pq-kex-unproven" severity="fail"' '<ike verdict="not-ready"' ;;
+      prove-silent) expect_exit 0; expect 'result="unverified"' 'error="no protected answer to IKE_AUTH"' 'id="ike-pq-key-exchange" severity="warn"' '<ike verdict="key-exchange-ready"' ;;
+      prove-refuse) expect_exit 3; expect 'result="failed"' 'error="it answered the ML-KEM-768 exchange with notification 7"' 'id="ike-pq-kex-unproven" severity="fail"' ;;
+    esac
+  done
+  NAME="--ike without --ike-prove sends no IKE_AUTH"
+  PORT=$((PORT + 1))
+  python3 tests/ike_responder.py "$PORT" prove-liar & EXTRA=$!
+  sleep 0.5
+  run none --ike "127.0.0.1:$PORT"
+  kill $EXTRA 2>/dev/null; wait $EXTRA 2>/dev/null; EXTRA=
+  expect_exit 0; expect 'id="ike-pq-key-exchange" severity="pass"'; refuse 'ike-kex-proof'
+else
+  echo "test_pqc_scan: the Python cryptography package has no ML-KEM, skipping the --ike-prove tests"
+fi
+
 NAME="ike:// targets, --cbom and --sarif"
 PORT=$((PORT + 1)); IKE_PQ=$PORT; PORT=$((PORT + 1)); IKE_CLASSICAL=$PORT
 python3 tests/ike_responder.py "$IKE_PQ" pq & SERVER=$!
@@ -563,7 +591,7 @@ else
 fi
 
 for bad in "--origin=127.0.0.1 localhost:1" "--pqc --policy=nope localhost:1" "--policy=nist localhost:1" "--ssh --ike localhost:1" \
-           "--ike --fail-on=overdue localhost:1" "--pqc --origin=a;b localhost:1"; do
+           "--ike --fail-on=overdue localhost:1" "--pqc --origin=a;b localhost:1" "--ike-prove localhost:1" "--pqc --ike-prove localhost:1"; do
   NAME="refused: $bad"
   "$SSLSCAN" $bad > "$DIR/out.txt" 2>&1
   [ $? = 1 ] || { echo "FAILED $NAME"; cat "$DIR/out.txt"; failures=$((failures + 1)); }

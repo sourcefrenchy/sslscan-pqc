@@ -97,11 +97,16 @@ It also flags SHA-1 and 1024-bit key exchange, `ssh-rsa` and `ssh-dss` host keys
 ### IKEv2 (IPsec VPNs)
 
     ./sslscan --ike vpn.example.com
+    ./sslscan --ike --ike-prove vpn.example.com               # also check that ML-KEM really works
     ./sslscan --targets=servers.txt --sarif=findings.sarif    # with ike://host lines
 
 `--ike` sends an IKE_SA_INIT request to UDP port 500 and reads which proposal the responder chooses. It offers AES-GCM and AES-CBC with SHA-2, Curve25519, the NIST curves and MODP-2048 to 4096, and ML-KEM-512, 768 and 1024, both as the main key exchange and as an additional one ([RFC 9370](https://www.rfc-editor.org/rfc/rfc9370.html), with IANA's IDs from [draft-ietf-ipsecme-ikev2-mlkem](https://datatracker.ietf.org/doc/draft-ietf-ipsecme-ikev2-mlkem/)). It follows a COOKIE request and a request for another group, and goes no further: no authentication, nothing is set up. In a `--targets` file, a line `ike://host[:port]` does this for one host.
 
 The finding `ike-pq-key-exchange` is a PASS when ML-KEM is negotiated and a FAIL otherwise; the verdict is `key-exchange-ready` or `not-ready` (authentication is not tested). If the responder chooses none of the proposals, the result is `inconclusive`. Many VPN gateways only answer configured peers, or rate-limit; a host that never answers is reported as unreachable. With strongSwan 6, a proposal such as `aes256gcm16-prfsha384-x25519-ke1_mlkem768` adds ML-KEM.
+
+Choosing ML-KEM in IKE_SA_INIT is only a claim: a gateway can choose it and then fail the exchange. One strongSwan 6.0 package does exactly that, because it was built without ML-KEM. `--ike-prove` checks it. The scan runs the exchange again with the proposal the responder chose: IKE_SA_INIT, then the ML-KEM exchange in IKE_INTERMEDIATE when ML-KEM is an additional key exchange, then an IKE_AUTH request. That request uses the made-up identity `sslscan-pq-key-exchange-test.invalid` and a random AUTH value, so it can never authenticate. The responder's answer, normally AUTHENTICATION_FAILED, is encrypted and integrity-protected with keys derived from every key exchange, including ML-KEM. If the answer checks out with those keys, the exchange is proven. If the responder answers with the keys from before ML-KEM, or refuses the ML-KEM exchange it chose, the finding `ike-pq-kex-unproven` is a FAIL and ML-KEM doesn't count. Answers that don't decrypt with either set of keys are ignored, so a forged datagram can't change the result. If no protected answer comes back (some gateways stay silent for a peer they don't know), `ike-pq-key-exchange` is a WARN rather than a PASS.
+
+`--ike-prove` is off by default because the gateway logs that IKE_AUTH as a failed authentication, which can raise alerts or temporarily ban the scanning address. Only use it on gateways you are allowed to test. It works with every proposal sslscan offers (AES-GCM, or AES-CBC with HMAC-SHA2, and any of its key exchanges before ML-KEM) and was tested against strongSwan 6.2.
 
 ### Use in CI
 

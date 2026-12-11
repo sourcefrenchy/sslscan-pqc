@@ -4474,6 +4474,8 @@ int main(int argc, char *argv[])
             options->quic = true;
         else if (strcmp("--ike", argv[argLoop]) == 0)
             options->ike = options->ike_all = true;
+        else if (strcmp("--ike-prove", argv[argLoop]) == 0)
+            options->ike_prove = true;
 
         // Whose deadlines --pqc holds the server to
         else if (strncmp("--policy=", argv[argLoop], 9) == 0)
@@ -4654,6 +4656,11 @@ int main(int argc, char *argv[])
         options->starttls_smtp || options->starttls_mysql || options->starttls_xmpp || options->starttls_psql || options->rdp))
     {
         printf_error("--ssh and --ike can't be combined with --rdp or STARTTLS.");
+        exit(1);
+    }
+    if (mode != mode_help && mode != mode_version && options->ike_prove && !options->ike && mode != mode_multiple)
+    {
+        printf_error("--ike-prove adds a test to --ike, so it needs --ike or ike:// lines in a --targets file.");
         exit(1);
     }
     if (options->ssh && options->ike)
@@ -4839,6 +4846,9 @@ int main(int argc, char *argv[])
             printf("                       In a --targets file, ssh://host[:port] does this for one line\n");
             printf("  %s--ike%s                Assess IKEv2 (IPsec VPN) post-quantum key exchange instead of TLS\n", COL_GREEN, RESET);
             printf("                       (UDP port 500). In a --targets file, ike://host[:port] does this for one line\n");
+            printf("  %s--ike-prove%s          With --ike, check that the chosen ML-KEM key exchange completes.  This sends an IKE_AUTH\n", COL_GREEN, RESET);
+            printf("                       that is bound to fail, so the gateway logs a failed authentication.  Only use it on\n");
+            printf("                       gateways you are allowed to test.\n");
             printf("  %s--policy=<id>%s        Whose deadlines --pqc reports: %s (default: nist)\n", COL_GREEN, RESET, pqc_policy_ids());
             printf("  %s--quic%s               With --pqc, also test the key exchange of HTTP/3 (QUIC) on the same UDP port\n", COL_GREEN, RESET);
             printf("  %s--origin=<address>%s   With --pqc, also test the origin server behind a CDN, using the same SNI name\n", COL_GREEN, RESET);
@@ -8986,8 +8996,9 @@ int testSSH(struct sslCheckOptions *options) {
   return true;
 }
 
-/* IKEv2 (RFC 7296).  Appends the public value for a key exchange method, in its IKEv2 encoding.  Returns false if it can't be made. */
-static int ikeAppendKeyData(bs *out, uint16_t method) {
+/* IKEv2 (RFC 7296).  Appends the public value for a key exchange method, in its IKEv2 encoding.  Returns false if it can't be made.
+   With 'keep', the key is kept there for the shared secret; the caller frees it. */
+static int ikeAppendKeyData(bs *out, uint16_t method, EVP_PKEY **keep) {
   const char *curve = NULL, *modp = NULL;
   int mlkem = 0;
   switch (method) {
@@ -9004,11 +9015,15 @@ static int ikeAppendKeyData(bs *out, uint16_t method) {
     case IKE_KE_MLKEM1024: mlkem = 1024; break;
     default: return false;
   }
-  if (mlkem)
+  if (mlkem && keep == NULL)
     return bs_append_mlkem(mlkem, out);
 
   EVP_PKEY *pkey = NULL;
-  if (modp != NULL) {
+  if (mlkem) {
+    char name[16];
+    snprintf(name, sizeof(name), "ML-KEM-%d", mlkem);
+    pkey = EVP_PKEY_Q_keygen(NULL, NULL, name);
+  } else if (modp != NULL) {
     EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_name(NULL, "DH", NULL);
     if (ctx == NULL || EVP_PKEY_keygen_init(ctx) <= 0 || EVP_PKEY_CTX_set_group_name(ctx, modp) <= 0 || EVP_PKEY_generate(ctx, &pkey) <= 0)
       pkey = NULL;
@@ -9018,7 +9033,10 @@ static int ikeAppendKeyData(bs *out, uint16_t method) {
 
   unsigned char *pub = NULL;
   size_t len = pkey ? EVP_PKEY_get1_encoded_public_key(pkey, &pub) : 0;
-  EVP_PKEY_free(pkey);
+  if (len == 0 || keep == NULL)
+    EVP_PKEY_free(pkey);
+  else
+    *keep = pkey;
   if (len == 0)
     return false;
   /* NIST curves are x | y, without the 0x04 that marks an uncompressed point (RFC 5903). */
@@ -9075,6 +9093,29 @@ static void ikeAppendProposal(bs *out, int number, int last, int aead, int addke
   bs_free(&t);
 }
 
+/* The one proposal of the transforms a responder chose, to run an exchange with them again. */
+static void ikeAppendChosen(bs *out, const struct pqc_ike_reply *c) {
+  bs *t = NULL;
+  int n = 0, total = 3 + (c->integ != 0);
+  for (int i = 0; i < IKE_ADDKE_MAX; i++)
+    total += c->addke[i] != 0;
+
+  bs_new_size(&t, 256);
+  ikeAppendTransform(t, ++n == total, 1, c->encr, c->encr_bits);
+  ikeAppendTransform(t, ++n == total, 2, c->prf, 0);
+  if (c->integ)
+    ikeAppendTransform(t, ++n == total, 3, c->integ, 0);
+  ikeAppendTransform(t, ++n == total, 4, c->ke, 0);
+  for (int i = 0; i < IKE_ADDKE_MAX; i++)
+    if (c->addke[i])
+      ikeAppendTransform(t, ++n == total, 6 + i, c->addke[i], 0);
+  bs_append_bytes(out, (unsigned char []) {0, 0}, 2);
+  bs_append_ushort(out, 8 + bs_get_len(t));
+  bs_append_bytes(out, (unsigned char []) {1, 1 /* IKE */, 0 /* no SPI */, (unsigned char)total}, 4);
+  bs_append_bs(out, t);
+  bs_free(&t);
+}
+
 static void ikeAppendNotify(bs *body, uint16_t type, const unsigned char *data, size_t len) {
   bs_append_bytes(body, (unsigned char []) {0, 0}, 2); /* No protocol, no SPI. */
   bs_append_ushort(body, type);
@@ -9082,8 +9123,10 @@ static void ikeAppendNotify(bs *body, uint16_t type, const unsigned char *data, 
     bs_append_bytes(body, (unsigned char *)data, len);
 }
 
-/* Builds an IKE_SA_INIT request.  Returns NULL if the key share for 'method' can't be made. */
-static bs *ikeMakeRequest(const unsigned char spi[8], uint16_t method, const struct pqc_ike_reply *cookie) {
+/* Builds an IKE_SA_INIT request.  Returns NULL if the key share for 'method' can't be made.  With 'chosen', it offers only
+   that proposal, keeps the private key in '*key' and the nonce in 'nonce' (32 bytes), and doesn't offer fragmentation. */
+static bs *ikeMakeRequest(const unsigned char spi[8], uint16_t method, const struct pqc_ike_reply *cookie,
+                          const struct pqc_ike_reply *chosen, EVP_PKEY **key, unsigned char *nonce_out) {
   bs *msg = NULL, *body = NULL;
   int first = 33; /* SA */
 
@@ -9103,17 +9146,21 @@ static bs *ikeMakeRequest(const unsigned char spi[8], uint16_t method, const str
   }
 
   bs_new_size(&body, 2048);
-  ikeAppendProposal(body, 1, false, true, true);
-  ikeAppendProposal(body, 2, false, false, true);
-  ikeAppendProposal(body, 3, false, true, false);
-  ikeAppendProposal(body, 4, true, false, false);
+  if (chosen != NULL)
+    ikeAppendChosen(body, chosen);
+  else {
+    ikeAppendProposal(body, 1, false, true, true);
+    ikeAppendProposal(body, 2, false, false, true);
+    ikeAppendProposal(body, 3, false, true, false);
+    ikeAppendProposal(body, 4, true, false, false);
+  }
   ikeAppendPayload(msg, 34, body); /* Then KE */
   bs_free(&body);
 
   bs_new_size(&body, 2048);
   bs_append_ushort(body, method);
   bs_append_ushort(body, 0);
-  if (!ikeAppendKeyData(body, method)) {
+  if (!ikeAppendKeyData(body, method, chosen != NULL ? key : NULL)) {
     bs_free(&body);
     bs_free(&msg);
     return NULL;
@@ -9124,8 +9171,14 @@ static bs *ikeMakeRequest(const unsigned char spi[8], uint16_t method, const str
   unsigned char nonce[32];
   if (RAND_bytes(nonce, sizeof(nonce)) != 1) {
     bs_free(&msg);
+    if (key != NULL) {
+      EVP_PKEY_free(*key);
+      *key = NULL;
+    }
     return NULL;
   }
+  if (nonce_out != NULL)
+    memcpy(nonce_out, nonce, sizeof(nonce));
   bs_new(&body);
   bs_append_bytes(body, nonce, sizeof(nonce));
   ikeAppendPayload(msg, 41, body);
@@ -9133,13 +9186,16 @@ static bs *ikeMakeRequest(const unsigned char spi[8], uint16_t method, const str
 
   bs_new(&body);
   ikeAppendNotify(body, IKE_NOTIFY_INTERMEDIATE_EXCHANGE_SUPPORTED, NULL, 0);
-  ikeAppendPayload(msg, 41, body);
+  ikeAppendPayload(msg, chosen != NULL ? 0 : 41, body);
   bs_free(&body);
 
-  bs_new(&body);
-  ikeAppendNotify(body, 16430 /* IKEV2_FRAGMENTATION_SUPPORTED, RFC 7383 */, NULL, 0);
-  ikeAppendPayload(msg, 0, body);
-  bs_free(&body);
+  /* Not when proving: responses must come whole, as this code doesn't reassemble fragments. */
+  if (chosen == NULL) {
+    bs_new(&body);
+    ikeAppendNotify(body, 16430 /* IKEV2_FRAGMENTATION_SUPPORTED, RFC 7383 */, NULL, 0);
+    ikeAppendPayload(msg, 0, body);
+    bs_free(&body);
+  }
 
   size_t len = bs_get_len(msg);
   for (int i = 0; i < 4; i++)
@@ -9147,15 +9203,12 @@ static bs *ikeMakeRequest(const unsigned char spi[8], uint16_t method, const str
   return msg;
 }
 
-/* Sends a request and waits for the response with the same SPI.  Returns 1 with 'reply' filled in, or 0 if nothing usable came. */
-static int ikeExchange(struct sslCheckOptions *options, const bs *request, const unsigned char spi[8], struct pqc_ike_reply *out) {
-  static unsigned char buf[65536];
-  struct pqc_ike_reply reply_buf, *reply = &reply_buf;
+/* A UDP socket connected to the responder, with a 3 second receive timeout, or -1. */
+static int ikeSocket(struct sslCheckOptions *options) {
   int family = options->h_addrtype;
   int s = socket(family, SOCK_DGRAM, 0);
-  int ok = false;
   if (s < 0)
-    return false;
+    return -1;
 #ifdef _WIN32
   DWORD timeout = 3000;
 #else
@@ -9163,26 +9216,471 @@ static int ikeExchange(struct sslCheckOptions *options, const bs *request, const
 #endif
   setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (char *)&timeout, sizeof(timeout));
   if (family == AF_INET6 ? connect(s, (struct sockaddr *)&options->serverAddress6, sizeof(options->serverAddress6)) != 0
-                         : connect(s, (struct sockaddr *)&options->serverAddress, sizeof(options->serverAddress)) != 0)
-    goto done;
+                         : connect(s, (struct sockaddr *)&options->serverAddress, sizeof(options->serverAddress)) != 0) {
+    close(s);
+    return -1;
+  }
+  return s;
+}
 
-  for (int attempt = 0; attempt < 3 && !ok; attempt++) {
+struct ikeKeys;
+static long ikeOpen(const struct ikeKeys *k, const unsigned char *m, size_t len, size_t sk_pos, unsigned char *out, size_t out_size);
+
+/* What a response must be.  With 'reply', an IKE_SA_INIT response, parsed into it.  Otherwise a protected response that
+   decrypts with 'keys' (or with 'old', the keys from before the last key exchange, which sets 'old_keys'); its payloads go
+   to 'plain' and their length to 'plain_len', and 'first' is the type of the first one.  Anything that doesn't decrypt is
+   ignored, as RFC 7296 section 2.21 asks: unauthenticated datagrams can't end the exchange. */
+struct ikeWant {
+  const unsigned char *spi_i, *spi_r;
+  int exchange;
+  uint32_t message_id;
+  struct pqc_ike_reply *reply;
+  const struct ikeKeys *keys, *old;
+  unsigned char *plain;
+  size_t plain_size;
+  long plain_len;
+  int first, old_keys;
+};
+
+/* Sends 'request' up to three times, and returns the length of the first datagram in 'buf' that is the response 'want'
+   describes, or 0.  Anything else that arrives is ignored. */
+static size_t ikeSendReceive(int s, const bs *request, unsigned char *buf, size_t size, struct ikeWant *want) {
+  for (int attempt = 0; attempt < 3; attempt++) {
     if (send(s, (const char *)bs_get_bytes((bs *)request), bs_get_len((bs *)request), 0) <= 0)
-      goto done;
+      return 0;
     const time_t deadline = time(NULL) + 3;
-    while (!ok && time(NULL) <= deadline) {
-      int n = (int)recv(s, (char *)buf, sizeof(buf), 0);
+    while (time(NULL) <= deadline) {
+      int n = (int)recv(s, (char *)buf, size, 0);
       if (n <= 0)
         break;
-      /* Anything else that arrives is ignored: only a response to this request counts. */
-      ok = pqc_ike_parse_response(buf, (size_t)n, spi, reply);
+      if (want->reply != NULL) {
+        if (pqc_ike_parse_response(buf, (size_t)n, want->spi_i, want->reply))
+          return (size_t)n;
+        continue;
+      }
+      size_t sk_pos = 0;
+      if (!pqc_ike_find_encrypted(buf, (size_t)n, want->spi_i, want->spi_r, want->exchange, want->message_id, &sk_pos))
+        continue;
+      /* The IKE length, which pqc_ike_find_encrypted checked: bytes after it are not part of the message. */
+      size_t end = (size_t)buf[24] << 24 | (size_t)buf[25] << 16 | (size_t)buf[26] << 8 | buf[27];
+      want->first = buf[sk_pos];
+      if ((want->plain_len = ikeOpen(want->keys, buf, end, sk_pos, want->plain, want->plain_size)) >= 0)
+        return end;
+      if (want->old != NULL && (want->plain_len = ikeOpen(want->old, buf, end, sk_pos, want->plain, want->plain_size)) >= 0) {
+        want->old_keys = 1;
+        return end;
+      }
     }
   }
- done:
+  return 0;
+}
+
+/* Sends a request and waits for the response with the same SPI.  Returns 1 with 'reply' filled in, or 0 if nothing usable came. */
+static int ikeExchange(struct sslCheckOptions *options, const bs *request, const unsigned char spi[8], struct pqc_ike_reply *out) {
+  static unsigned char buf[65536];
+  static struct pqc_ike_reply reply;
+  struct ikeWant want = {spi, NULL, 34, 0, &reply, NULL, NULL, NULL, 0, 0, 0, 0};
+  int s = ikeSocket(options);
+  if (s < 0)
+    return false;
+  size_t n = ikeSendReceive(s, request, buf, sizeof(buf), &want);
   close(s);
-  if (ok)
-    *out = *reply;
+  if (n)
+    *out = reply;
+  return n != 0;
+}
+
+/* The keys of an IKE SA (RFC 7296 section 2.14), for the transforms sslscan offers. */
+struct ikeKeys {
+  const char *prf_md, *integ_md;
+  char cipher[16];
+  size_t prf_len, integ_key_len, icv_len, enc_key_len; /* enc_key_len includes the 4 byte salt of AES-GCM (RFC 5282). */
+  int aead;
+  unsigned char d[64], ai[64], ar[64], ei[36], er[36];
+};
+
+static int ikeKeysInit(struct ikeKeys *k, const struct pqc_ike_reply *c) {
+  memset(k, 0, sizeof(*k));
+  switch (c->prf) {
+    case 5: k->prf_md = "SHA256"; k->prf_len = 32; break;
+    case 6: k->prf_md = "SHA384"; k->prf_len = 48; break;
+    case 7: k->prf_md = "SHA512"; k->prf_len = 64; break;
+    default: return false;
+  }
+  if (c->encr_bits != 128 && c->encr_bits != 192 && c->encr_bits != 256)
+    return false;
+  k->aead = c->encr == 20;
+  if (c->encr != 12 && c->encr != 20)
+    return false;
+  snprintf(k->cipher, sizeof(k->cipher), "AES-%u-%s", c->encr_bits, k->aead ? "GCM" : "CBC");
+  k->enc_key_len = c->encr_bits / 8 + (k->aead ? 4 : 0);
+  if (k->aead)
+    return c->integ == 0;
+  switch (c->integ) {
+    case 12: k->integ_md = "SHA256"; k->integ_key_len = 32; k->icv_len = 16; break;
+    case 13: k->integ_md = "SHA384"; k->integ_key_len = 48; k->icv_len = 24; break;
+    case 14: k->integ_md = "SHA512"; k->integ_key_len = 64; k->icv_len = 32; break;
+    default: return false;
+  }
+  return true;
+}
+
+static int ikeHmac(const char *md, const unsigned char *key, size_t key_len, const unsigned char *data, size_t len, unsigned char out[64]) {
+  size_t out_len = 0;
+  return EVP_Q_mac(NULL, "HMAC", NULL, md, NULL, key, key_len, data, len, out, 64, &out_len) != NULL;
+}
+
+/* SKEYSEED = prf(key, data), then the keys are the start of prf+(SKEYSEED, Ni | Nr | SPIi | SPIr) (RFC 7296 section 2.14;
+   RFC 9370 section 2.2.2 for each additional key exchange).  'key' may be k->d. */
+static int ikeDeriveKeys(struct ikeKeys *k, const unsigned char *key, size_t key_len, const unsigned char *data, size_t data_len,
+                         const unsigned char *seed, size_t seed_len) {
+  unsigned char skeyseed[64], keys[64 * 5 + 64], t[64 + 2 * IKE_NONCE_MAX + 16 + 1];
+  size_t need = k->prf_len + 2 * k->integ_key_len + 2 * k->enc_key_len, have = 0, t_len = 0;
+  int ok = seed_len <= 2 * IKE_NONCE_MAX + 16 && ikeHmac(k->prf_md, key, key_len, data, data_len, skeyseed);
+  /* T1 = prf(K, S | 0x01), Tn = prf(K, Tn-1 | S | n) */
+  for (unsigned char n = 1; ok && have < need; n++) {
+    memcpy(t + t_len, seed, seed_len);
+    t[t_len + seed_len] = n;
+    ok = ikeHmac(k->prf_md, skeyseed, k->prf_len, t, t_len + seed_len + 1, keys + have);
+    memcpy(t, keys + have, k->prf_len);
+    t_len = k->prf_len;
+    have += k->prf_len;
+  }
+  if (ok) {
+    unsigned char *p = keys;
+    memcpy(k->d, p, k->prf_len); p += k->prf_len;
+    memcpy(k->ai, p, k->integ_key_len); p += k->integ_key_len;
+    memcpy(k->ar, p, k->integ_key_len); p += k->integ_key_len;
+    memcpy(k->ei, p, k->enc_key_len); p += k->enc_key_len;
+    memcpy(k->er, p, k->enc_key_len);
+  }
+  OPENSSL_cleanse(skeyseed, sizeof(skeyseed));
+  OPENSSL_cleanse(keys, sizeof(keys));
+  OPENSSL_cleanse(t, sizeof(t));
   return ok;
+}
+
+/* AES-CBC or AES-GCM of 'len' bytes, without padding.  'iv' is 16 bytes for CBC and the 12 byte nonce for GCM. */
+static int ikeCipher(const struct ikeKeys *k, int encrypt, const unsigned char *key, const unsigned char *iv, const unsigned char *aad, size_t aad_len,
+                     const unsigned char *in, size_t len, unsigned char *out, unsigned char tag[16]) {
+  EVP_CIPHER *cipher = EVP_CIPHER_fetch(NULL, k->cipher, NULL);
+  EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+  int n = 0, ok = cipher != NULL && ctx != NULL && EVP_CipherInit_ex2(ctx, cipher, key, iv, encrypt, NULL) == 1 && EVP_CIPHER_CTX_set_padding(ctx, 0) == 1;
+  if (ok && k->aead) {
+    ok = (aad_len == 0 || EVP_CipherUpdate(ctx, NULL, &n, aad, (int)aad_len) == 1) &&
+         (encrypt || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, tag) == 1);
+  }
+  ok = ok && EVP_CipherUpdate(ctx, out, &n, in, (int)len) == 1 && (size_t)n == len && EVP_CipherFinal_ex(ctx, out + n, &n) == 1 && n == 0;
+  if (ok && k->aead && encrypt)
+    ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, tag) == 1;
+  EVP_CIPHER_CTX_free(ctx);
+  EVP_CIPHER_free(cipher);
+  return ok;
+}
+
+/* Builds a request from the initiator, with the payloads 'inner' (starting with type 'first') in an Encrypted payload
+   (RFC 7296 section 3.14; RFC 5282 for AES-GCM).  Returns NULL on failure. */
+static bs *ikeSeal(const struct ikeKeys *k, const unsigned char spi_i[8], const unsigned char spi_r[8], int exchange, uint32_t message_id,
+                   int first, const bs *inner) {
+  size_t in_len = bs_get_len((bs *)inner);
+  size_t pad = k->aead ? 0 : (16 - (in_len + 1) % 16) % 16;
+  size_t pt_len = in_len + pad + 1, iv_len = k->aead ? 8 : 16, icv_len = k->aead ? 16 : k->icv_len;
+  size_t total = 28 + 4 + iv_len + pt_len + icv_len;
+  unsigned char *m = calloc(1, total), *pt = calloc(1, pt_len);
+  bs *out = NULL;
+  if (m == NULL || pt == NULL)
+    goto done;
+
+  memcpy(m, spi_i, 8);
+  memcpy(m + 8, spi_r, 8);
+  m[16] = 46; /* SK */
+  m[17] = 0x20;
+  m[18] = (unsigned char)exchange;
+  m[19] = 0x08; /* Initiator, request */
+  for (int i = 0; i < 4; i++) {
+    m[20 + i] = (unsigned char)(message_id >> (24 - 8 * i));
+    m[24 + i] = (unsigned char)(total >> (24 - 8 * i));
+  }
+  m[28] = (unsigned char)first;
+  m[30] = (unsigned char)((total - 28) >> 8);
+  m[31] = (unsigned char)(total - 28);
+  unsigned char *iv = m + 32, *ct = iv + iv_len, *icv = ct + pt_len;
+  if (RAND_bytes(iv, (int)iv_len) != 1)
+    goto done;
+  memcpy(pt, bs_get_bytes((bs *)inner), in_len);
+  pt[pt_len - 1] = (unsigned char)pad; /* The padding bytes are zeros. */
+
+  if (k->aead) {
+    unsigned char nonce[12];
+    memcpy(nonce, k->ei + k->enc_key_len - 4, 4); /* Salt, then the IV. */
+    memcpy(nonce + 4, iv, 8);
+    int sealed = ikeCipher(k, 1, k->ei, nonce, m, 32, pt, pt_len, ct, icv);
+    OPENSSL_cleanse(nonce, sizeof(nonce));
+    if (!sealed)
+      goto done;
+  } else {
+    unsigned char mac[64];
+    if (!ikeCipher(k, 1, k->ei, iv, NULL, 0, pt, pt_len, ct, NULL) || !ikeHmac(k->integ_md, k->ai, k->integ_key_len, m, total - icv_len, mac))
+      goto done;
+    memcpy(icv, mac, icv_len);
+  }
+  bs_new_size(&out, total);
+  bs_append_bytes(out, m, total);
+ done:
+  if (pt != NULL)
+    OPENSSL_cleanse(pt, pt_len);
+  free(pt);
+  free(m);
+  return out;
+}
+
+/* Checks and decrypts the Encrypted payload of a response, at 'sk_pos', with the responder's keys.  Returns the length of
+   the decrypted payloads in 'out' (padding removed), or -1 if the response is not protected with these keys. */
+static long ikeOpen(const struct ikeKeys *k, const unsigned char *m, size_t len, size_t sk_pos, unsigned char *out, size_t out_size) {
+  const unsigned char *body = m + sk_pos + 4;
+  size_t body_len = len - sk_pos - 4, iv_len = k->aead ? 8 : 16, icv_len = k->aead ? 16 : k->icv_len;
+  if (body_len < iv_len + 1 + icv_len)
+    return -1;
+  size_t ct_len = body_len - iv_len - icv_len;
+  if (ct_len > out_size || (!k->aead && ct_len % 16 != 0))
+    return -1;
+  unsigned char tag[16];
+  int ok;
+  if (k->aead) {
+    unsigned char nonce[12];
+    memcpy(nonce, k->er + k->enc_key_len - 4, 4);
+    memcpy(nonce + 4, body, 8);
+    memcpy(tag, body + body_len - 16, 16);
+    ok = ikeCipher(k, 0, k->er, nonce, m, sk_pos + 4, body + iv_len, ct_len, out, tag);
+    OPENSSL_cleanse(nonce, sizeof(nonce));
+  } else {
+    unsigned char mac[64];
+    ok = ikeHmac(k->integ_md, k->ar, k->integ_key_len, m, len - icv_len, mac) && CRYPTO_memcmp(mac, m + len - icv_len, icv_len) == 0 &&
+         ikeCipher(k, 0, k->er, body, NULL, 0, body + iv_len, ct_len, out, NULL);
+  }
+  if (!ok || (size_t)out[ct_len - 1] + 1 > ct_len)
+    return -1;
+  return (long)(ct_len - 1 - out[ct_len - 1]);
+}
+
+/* The shared secret of our key 'ours' and the responder's value: a Diffie-Hellman result, or the ML-KEM shared secret of
+   the responder's ciphertext.  Returns its length, or 0. */
+static size_t ikeSharedSecret(EVP_PKEY *ours, uint16_t method, const unsigned char *peer, size_t peer_len, unsigned char *out, size_t out_size) {
+  EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, ours, NULL);
+  EVP_PKEY *theirs = NULL;
+  size_t len = out_size;
+  int ok = ctx != NULL;
+
+  if (method == IKE_KE_MLKEM512 || method == IKE_KE_MLKEM768 || method == IKE_KE_MLKEM1024) {
+    ok = ok && EVP_PKEY_decapsulate_init(ctx, NULL) == 1 && EVP_PKEY_decapsulate(ctx, out, &len, peer, peer_len) == 1;
+  } else {
+    if (method == 31 || method == 32)
+      theirs = EVP_PKEY_new_raw_public_key_ex(NULL, method == 31 ? "X25519" : "X448", NULL, peer, peer_len);
+    else if (method == 19 || method == 20 || method == 21) {
+      unsigned char point[1 + 2 * 66];
+      if (peer_len <= sizeof(point) - 1 && (theirs = EVP_PKEY_new()) != NULL) {
+        point[0] = 0x04; /* RFC 5903 sends x | y, without the uncompressed point marker. */
+        memcpy(point + 1, peer, peer_len);
+        if (EVP_PKEY_copy_parameters(theirs, ours) != 1 || EVP_PKEY_set1_encoded_public_key(theirs, point, peer_len + 1) != 1) {
+          EVP_PKEY_free(theirs);
+          theirs = NULL;
+        }
+      }
+    } else if ((theirs = EVP_PKEY_new()) != NULL &&
+               (EVP_PKEY_copy_parameters(theirs, ours) != 1 || EVP_PKEY_set1_encoded_public_key(theirs, peer, peer_len) != 1)) {
+      EVP_PKEY_free(theirs);
+      theirs = NULL;
+    }
+    ok = ok && theirs != NULL && EVP_PKEY_derive_init(ctx) == 1 && (method < 14 || method > 16 || EVP_PKEY_CTX_set_dh_pad(ctx, 1) == 1) &&
+         EVP_PKEY_derive_set_peer(ctx, theirs) == 1 && EVP_PKEY_derive(ctx, NULL, &len) == 1 && len <= out_size && EVP_PKEY_derive(ctx, out, &len) == 1;
+  }
+  EVP_PKEY_free(theirs);
+  EVP_PKEY_CTX_free(ctx);
+  return ok ? len : 0;
+}
+
+/* With --ike-prove: runs the exchanges up to IKE_AUTH again with the proposal the responder chose, and checks that its
+   IKE_AUTH response is protected with keys that include the ML-KEM shared secret.  The IKE_AUTH request has a made-up
+   identity and an AUTH value that can't be right, so nothing is ever authenticated, and the gateway logs a failed attempt.
+   Returns an enum pqc_ssh_proof value; 'why' says what went wrong, and 'notify' gets the response's first notification. */
+static int ikeProve(struct sslCheckOptions *options, const struct pqc_ike_reply *chosen, char *why, size_t why_len, int *notify) {
+  static unsigned char buf[65536], plain[65536];
+  static struct pqc_ike_reply reply;
+  unsigned char spi[8], ni[32], secret[1024], seed[32 + IKE_NONCE_MAX + 16];
+  unsigned char *key0 = NULL;
+  struct ikeKeys k, before;
+  EVP_PKEY *key = NULL;
+  bs *request = NULL, *inner = NULL;
+  size_t n = 0, secret_len = 0, seed_len = 0;
+  uint16_t mlkem = 0;
+  int result = PQC_SSH_PROOF_UNVERIFIED, s = -1;
+  uint32_t id = 1;
+
+  *notify = 0;
+  why[0] = '\0';
+  memset(&before, 0, sizeof(before));
+  for (int i = 1; i < IKE_ADDKE_MAX; i++)
+    if (chosen->addke[i]) {
+      snprintf(why, why_len, "sslscan only runs one additional key exchange");
+      return PQC_SSH_PROOF_UNVERIFIED;
+    }
+  if (!ikeKeysInit(&k, chosen) || RAND_bytes(spi, sizeof(spi)) != 1 || (s = ikeSocket(options)) < 0) {
+    snprintf(why, why_len, "could not start an exchange with the chosen proposal");
+    return PQC_SSH_PROOF_UNVERIFIED;
+  }
+
+  /* IKE_SA_INIT, with a cookie if the responder asks for one. */
+  struct pqc_ike_reply cookie;
+  memset(&cookie, 0, sizeof(cookie));
+  for (int round = 0; round < 2; round++) {
+    EVP_PKEY_free(key);
+    key = NULL;
+    request = ikeMakeRequest(spi, chosen->ke, &cookie, chosen, &key, ni);
+    struct ikeWant want = {spi, NULL, 34, 0, &reply, NULL, NULL, NULL, 0, 0, 0, 0};
+    n = request != NULL && key != NULL ? ikeSendReceive(s, request, buf, sizeof(buf), &want) : 0;
+    bs_free(&request);
+    if (n && !reply.has_sa && reply.cookie_len && round == 0)
+      cookie = reply;
+    else
+      break;
+  }
+  if (!n || !reply.has_sa) {
+    snprintf(why, why_len, "the responder did not accept its own choice again%s", n ? "" : ": no answer");
+    goto done;
+  }
+  if (reply.encr != chosen->encr || reply.encr_bits != chosen->encr_bits || reply.prf != chosen->prf || reply.integ != chosen->integ ||
+      reply.ke != chosen->ke || memcmp(reply.addke, chosen->addke, sizeof(reply.addke)) != 0 || reply.ke_group != chosen->ke || reply.nonce_len == 0) {
+    snprintf(why, why_len, "the responder chose differently the second time");
+    goto done;
+  }
+
+  /* SKEYSEED = prf(Ni | Nr, g^ir) */
+  memcpy(seed, ni, 32);
+  memcpy(seed + 32, reply.nonce, reply.nonce_len);
+  memcpy(seed + 32 + reply.nonce_len, spi, 8);
+  memcpy(seed + 40 + reply.nonce_len, reply.spi_r, 8);
+  seed_len = 48 + reply.nonce_len;
+  secret_len = ikeSharedSecret(key, chosen->ke, reply.ke_data, reply.ke_data_len, secret, sizeof(secret));
+  if (secret_len == 0) {
+    snprintf(why, why_len, "the responder's %s value is not valid", pqc_ike_transform_name(4, chosen->ke));
+    result = (chosen->ke >= IKE_KE_MLKEM512 && chosen->ke <= IKE_KE_MLKEM1024) ? PQC_SSH_PROOF_FAILED : PQC_SSH_PROOF_UNVERIFIED;
+    goto done;
+  }
+  if ((key0 = malloc(32 + reply.nonce_len)) == NULL)
+    goto done;
+  memcpy(key0, seed, 32 + reply.nonce_len);
+  if (!ikeDeriveKeys(&k, key0, 32 + reply.nonce_len, secret, secret_len, seed, seed_len))
+    goto done;
+  if (chosen->ke >= IKE_KE_MLKEM512 && chosen->ke <= IKE_KE_MLKEM1024)
+    mlkem = chosen->ke;
+  before = k;
+
+  /* IKE_INTERMEDIATE: the additional key exchange, protected with the keys so far (RFC 9242, RFC 9370). */
+  if (chosen->addke[0]) {
+    EVP_PKEY_free(key);
+    key = NULL;
+    bs_new_size(&inner, 2048);
+    bs_append_bytes(inner, (unsigned char []) {0, 0, 0, 0}, 4);
+    bs_append_ushort(inner, chosen->addke[0]);
+    bs_append_ushort(inner, 0);
+    if (!ikeAppendKeyData(inner, chosen->addke[0], &key)) {
+      snprintf(why, why_len, "could not make a %s key", pqc_ike_transform_name(4, chosen->addke[0]));
+      goto done;
+    }
+    bs_set_byte(inner, 2, (unsigned char)(bs_get_len(inner) >> 8));
+    bs_set_byte(inner, 3, (unsigned char)bs_get_len(inner));
+    request = ikeSeal(&k, spi, reply.spi_r, 43, id, 34, inner);
+    bs_free(&inner);
+    struct ikeWant want = {spi, reply.spi_r, 43, id, NULL, &k, NULL, plain, sizeof(plain), 0, 0, 0};
+    n = request != NULL ? ikeSendReceive(s, request, buf, sizeof(buf), &want) : 0;
+    bs_free(&request);
+    if (!n) {
+      snprintf(why, why_len, "no answer to IKE_INTERMEDIATE that is protected with the keys of IKE_SA_INIT");
+      goto done;
+    }
+    long p_len = want.plain_len;
+    const unsigned char *ke = NULL, *nt = NULL;
+    size_t ke_len = 0, nt_len = 0;
+    int first = want.first;
+    if (pqc_ike_inner_payload(plain, (size_t)p_len, first, 34, &ke, &ke_len) != 1 || ke_len < 5 ||
+        ((unsigned)ke[0] << 8 | ke[1]) != chosen->addke[0]) {
+      if (pqc_ike_inner_payload(plain, (size_t)p_len, first, 41, &nt, &nt_len) == 1 && nt_len >= 4)
+        snprintf(why, why_len, "it answered the %s exchange with notification %u", pqc_ike_transform_name(4, chosen->addke[0]), (unsigned)nt[2] << 8 | nt[3]);
+      else
+        snprintf(why, why_len, "it answered the %s exchange without a key exchange payload for it", pqc_ike_transform_name(4, chosen->addke[0]));
+      result = PQC_SSH_PROOF_FAILED;
+      goto done;
+    }
+    unsigned char ss[1024 + 32 + IKE_NONCE_MAX];
+    size_t ss_len = ikeSharedSecret(key, chosen->addke[0], ke + 4, ke_len - 4, ss, 1024);
+    if (ss_len == 0) {
+      snprintf(why, why_len, "its %s ciphertext is not valid", pqc_ike_transform_name(4, chosen->addke[0]));
+      result = PQC_SSH_PROOF_FAILED;
+      goto done;
+    }
+    /* SKEYSEED(1) = prf(SK_d(0), SK(1) | Ni | Nr) */
+    memcpy(ss + ss_len, seed, 32 + reply.nonce_len);
+    int derived = ikeDeriveKeys(&k, before.d, before.prf_len, ss, ss_len + 32 + reply.nonce_len, seed, seed_len);
+    OPENSSL_cleanse(ss, sizeof(ss));
+    if (!derived)
+      goto done;
+    mlkem = chosen->addke[0];
+    id++;
+  }
+
+  /* IKE_AUTH, with an identity and AUTH value that can't match anything (RFC 7296 sections 3.5 and 3.8). */
+  static const char identity[] = "sslscan-pq-key-exchange-test.invalid";
+  unsigned char auth[64];
+  if (RAND_bytes(auth, (int)k.prf_len) != 1)
+    goto done;
+  bs_new_size(&inner, 256);
+  bs_append_bytes(inner, (unsigned char []) {39, 0}, 2); /* IDi, then AUTH */
+  bs_append_ushort(inner, 8 + sizeof(identity) - 1);
+  bs_append_bytes(inner, (unsigned char []) {2 /* ID_FQDN */, 0, 0, 0}, 4);
+  bs_append_bytes(inner, (unsigned char *)identity, sizeof(identity) - 1);
+  bs_append_bytes(inner, (unsigned char []) {0, 0}, 2);
+  bs_append_ushort(inner, 8 + k.prf_len);
+  bs_append_bytes(inner, (unsigned char []) {2 /* Shared Key MIC */, 0, 0, 0}, 4);
+  bs_append_bytes(inner, auth, k.prf_len);
+  request = ikeSeal(&k, spi, reply.spi_r, 35, id, 35, inner);
+  bs_free(&inner);
+  /* A response protected with the keys from before ML-KEM is authenticated too: the responder left ML-KEM out. */
+  struct ikeWant want = {spi, reply.spi_r, 35, id, NULL, &k, chosen->addke[0] ? &before : NULL, plain, sizeof(plain), 0, 0, 0};
+  n = request != NULL ? ikeSendReceive(s, request, buf, sizeof(buf), &want) : 0;
+  bs_free(&request);
+  if (!n) {
+    snprintf(why, why_len, "no protected answer to IKE_AUTH");
+    goto done;
+  }
+  if (want.old_keys) {
+    snprintf(why, why_len, "the IKE_AUTH response uses the keys from before %s", pqc_ike_transform_name(4, mlkem));
+    result = PQC_SSH_PROOF_FAILED;
+    goto done;
+  }
+  long p_len = want.plain_len;
+  const unsigned char *nt = NULL;
+  size_t nt_len = 0;
+  if (pqc_ike_inner_payload(plain, (size_t)p_len, want.first, 41, &nt, &nt_len) == 1 && nt_len >= 4)
+    *notify = (int)((unsigned)nt[2] << 8 | nt[3]);
+  result = PQC_SSH_PROOF_PROVEN;
+
+ done:
+  if (result == PQC_SSH_PROOF_UNVERIFIED && why[0] == '\0')
+    snprintf(why, why_len, "the exchange could not be run");
+  if (key0 != NULL) {
+    OPENSSL_cleanse(key0, 32 + reply.nonce_len);
+    free(key0);
+  }
+  bs_free(&inner);
+  bs_free(&request);
+  EVP_PKEY_free(key);
+  OPENSSL_cleanse(secret, sizeof(secret));
+  OPENSSL_cleanse(plain, sizeof(plain));
+  OPENSSL_cleanse(&k, sizeof(k));
+  OPENSSL_cleanse(&before, sizeof(before));
+  if (s >= 0)
+    close(s);
+  return result;
 }
 
 static void ikePrintTransform(struct sslCheckOptions *options, struct json *json, const char *title, const char *key, int type, uint16_t id, int bits) {
@@ -9244,7 +9742,7 @@ int testIKE(struct sslCheckOptions *options) {
     memset(&cookie, 0, sizeof(cookie));
     /* A responder may first ask for a cookie, and then for a key share of another group (RFC 7296, section 2.6 and 1.2). */
     for (int round = 0; round < 4; round++) {
-      bs *request = ikeMakeRequest(spi, method, &cookie);
+      bs *request = ikeMakeRequest(spi, method, &cookie, NULL, NULL, NULL);
       if (request == NULL)
         break;
       int got = ikeExchange(options, request, spi, &reply);
@@ -9280,6 +9778,15 @@ int testIKE(struct sslCheckOptions *options) {
   json_add_bool(options->json, "connected", true);
   printf("%sAnswered from %s%s\n\n", COL_GREEN, options->addrstr, RESET);
 
+  uint16_t mlkem = reply.addke[0] >= IKE_KE_MLKEM512 && reply.addke[0] <= IKE_KE_MLKEM1024 ? reply.addke[0]
+                 : reply.ke >= IKE_KE_MLKEM512 && reply.ke <= IKE_KE_MLKEM1024 ? reply.ke : 0;
+  if (options->ike_prove && reply.has_sa && mlkem) {
+    static struct pqc_ike_reply chosen;
+    chosen = reply; /* ikeProve writes into 'reply' while it reads 'chosen'. */
+    reply.proof = ikeProve(options, &chosen, reply.proof_error, sizeof(reply.proof_error), &reply.proof_notify);
+    reply.proof_kex = mlkem;
+  }
+
   pqc_ike_assess(&reply, report);
   printf("  %sIKEv2 Post-Quantum Readiness:%s\n", COL_BLUE, RESET);
   printf_xml("  <ike verdict=\"%s\" intermediate=\"%d\">\n", pqc_verdict_id(report->verdict), reply.intermediate);
@@ -9306,6 +9813,35 @@ int testIKE(struct sslCheckOptions *options) {
       }
   }
   printf("IKE_INTERMEDIATE (needed for additional key exchanges): %s\n", reply.intermediate ? "supported" : "not announced");
+  if (reply.proof != PQC_SSH_PROOF_UNTESTED) {
+    static const char *const results[] = {"untested", "proven", "failed", "unverified"};
+    const char *kex = pqc_ike_transform_name(4, reply.proof_kex);
+    struct json *proof = json_add_object(json, "kex_proof");
+    json_add_string(proof, "kex", kex);
+    json_add_string(proof, "result", results[reply.proof]);
+    if (reply.proof_notify)
+      json_add_int(proof, "notify", reply.proof_notify);
+    json_add_string(proof, "error", reply.proof_error[0] ? reply.proof_error : NULL);
+    printf_xml("   <ike-kex-proof kex=\"%s\" result=\"%s\" notify=\"%d\"", kex, results[reply.proof], reply.proof_notify);
+    if (reply.proof_error[0] && options->xmlOutput) {
+      fprintf(options->xmlOutput, " error=\"");
+      pqcXmlText(options->xmlOutput, reply.proof_error);
+      fprintf(options->xmlOutput, "\"");
+    }
+    printf_xml(" />\n");
+    if (reply.proof == PQC_SSH_PROOF_PROVEN) {
+      printf("%s%s%s completes: the IKE_AUTH response was protected with keys from it", COL_GREEN, kex, RESET);
+      if (reply.proof_notify == IKE_NOTIFY_AUTHENTICATION_FAILED) {
+        printf(" (it refused the test identity, as expected)\n");
+      } else {
+        printf(" (notification %d)\n", reply.proof_notify);
+      }
+    } else if (reply.proof == PQC_SSH_PROOF_FAILED) {
+      printf("%s%s%s is chosen, but doesn't complete: %s\n", COL_RED, kex, RESET, reply.proof_error);
+    } else {
+      printf("%s could not be verified with a complete exchange: %s\n", kex, reply.proof_error);
+    }
+  }
   pqcPrintFindings(options, json, report);
 
   static const char *summaries[] = {

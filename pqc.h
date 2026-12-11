@@ -262,6 +262,9 @@ struct pqc_ssh_kex_reply {
 #define IKE_NOTIFY_COOKIE 16390
 #define IKE_NOTIFY_INTERMEDIATE_EXCHANGE_SUPPORTED 16438 /* RFC 9242 */
 #define IKE_COOKIE_MAX 64
+#define IKE_NONCE_MAX 256       /* RFC 7296: 16 to 256 bytes. */
+#define IKE_KE_DATA_MAX 1600    /* Large enough for an ML-KEM-1024 ciphertext (1568) and MODP-8192 (1024). */
+#define IKE_NOTIFY_AUTHENTICATION_FAILED 24
 
 /* What an IKE_SA_INIT response holds. */
 struct pqc_ike_reply {
@@ -273,6 +276,17 @@ struct pqc_ike_reply {
   unsigned char cookie[IKE_COOKIE_MAX];
   size_t cookie_len;      /* 0 if there was no COOKIE. */
   int intermediate;       /* INTERMEDIATE_EXCHANGE_SUPPORTED, needed for additional key exchanges. */
+  unsigned char spi_r[8];  /* The responder's SPI. */
+  unsigned char nonce[IKE_NONCE_MAX];
+  size_t nonce_len;       /* 0 if there was no Nonce payload. */
+  uint16_t ke_group;      /* The responder's KE payload, if any. */
+  unsigned char ke_data[IKE_KE_DATA_MAX];
+  size_t ke_data_len;
+  /* Set by the scanner, with --ike-prove: did a complete exchange with the ML-KEM key exchange work? */
+  int proof;              /* enum pqc_ssh_proof */
+  uint16_t proof_kex;     /* The ML-KEM key exchange the proof was about. */
+  int proof_notify;       /* The first notification in the protected IKE_AUTH response, or 0. */
+  char proof_error[128];
 };
 
 /* Conditions for --fail-on.  The ids point into static tables. */
@@ -318,6 +332,9 @@ const char *pqc_tls_alert_name(int alert);
 int pqc_ike_parse_response(const unsigned char *msg, size_t len, const unsigned char spi[8], struct pqc_ike_reply *out);
 void pqc_ike_assess(const struct pqc_ike_reply *ike, struct pqc_report *report);
 const char *pqc_ike_transform_name(int type, uint16_t id);
+int pqc_ike_find_encrypted(const unsigned char *msg, size_t len, const unsigned char spi_i[8], const unsigned char spi_r[8],
+                           int exchange, uint32_t message_id, size_t *sk_pos);
+int pqc_ike_inner_payload(const unsigned char *p, size_t len, int first, int type, const unsigned char **body, size_t *body_len);
 int pqc_gate_parse(const char *spec, struct pqc_gate *gate, char *err, size_t len);
 int pqc_gate_needs_pqc(const struct pqc_gate *gate);
 int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *report, char *why, size_t len);

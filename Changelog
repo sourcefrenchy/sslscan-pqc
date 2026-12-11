@@ -16,6 +16,7 @@ Changes: The following are a list of changes
 		 > Prove each post-quantum group with a complete handshake, instead of trusting the ServerHello (--pqc)
 		 > Prove mlkem768x25519-sha256 with a key exchange signed by the host key (--ssh)
 		 > Add --quic, which checks the key exchange of HTTP/3 (QUIC) too (--pqc)
+		 > Add --ike-prove, which checks that a chosen ML-KEM key exchange completes, up to a failing IKE_AUTH (--ike)
 
 Version: 2.2.4-pqc1
 Date   : 08/12/2026

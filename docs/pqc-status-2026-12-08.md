@@ -1,6 +1,6 @@
 # Post-quantum TLS: status and what to do (8 December 2026)
 
-*Updated 10 December 2026: the scanner now also covers SSH, IPsec (IKEv2), HTTP/3 and the checks marked "since 10 December" below. The site results are still those of 8 December.*
+*Updated 11 December 2026: the scanner now also covers SSH, IPsec (IKEv2), HTTP/3 and the checks marked "since 10 December" or "since 11 December" below. The site results are still those of 8 December.*
 
 ## Summary
 
@@ -88,7 +88,7 @@ The EU and CNSA 2.0 rules are opposites on one point: the EU wants a hybrid, CNS
 | The origin server behind a CDN | NSA advisory, action 2 (implied) | Yes, with `--origin`, since 10 December |
 | HTTP/3 (QUIC) key exchange | NSA advisory, action 2 (implied) | Yes, with `--quic`, since 10 December |
 | SSH key exchange and host keys | NSA advisory, action 2; RFC 10042 | Yes, with `--ssh`; `mlkem768x25519-sha256` proven by a signed exchange |
-| IPsec (IKEv2) key exchange | NSA advisory, action 2; RFC 9370 | Yes, with `--ike`, from the proposal the responder chooses; not authentication |
+| IPsec (IKEv2) key exchange | NSA advisory, action 2; RFC 9370 | Yes, with `--ike`, from the proposal the responder chooses; with `--ike-prove` (since 11 December), proven by a complete exchange up to IKE_AUTH; not authentication |
 | Inventory, code signing, firmware, Wi-Fi, mitigation plans | NSA advisory, actions 1 and 3 to 6 | **Outside a network scan** |
 
 RFC 10015 (July 2026) forbids RSA and DHE key exchange on TLS 1.2, but the older CNSA 1.0 profile still allows them. A server can therefore meet CNSA 1.0 and get this warning.

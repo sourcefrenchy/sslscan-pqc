@@ -177,6 +177,7 @@ struct sslCheckOptions
     int ike;                 /* Assess an IKEv2 responder (UDP) instead of TLS. */
     int quic;                /* --quic: with --pqc, also test HTTP/3 (QUIC) on the same UDP port. */
     int ike_all;             /* --ike was given, so every target is IKEv2. */
+    int ike_prove;           /* --ike-prove: check the ML-KEM key exchange with a complete exchange, up to a failing IKE_AUTH. */
     char origin[256];        /* --origin: the server behind a CDN, or empty. */
     const struct pqc_policy *policy; /* --policy, or NULL for the default. */
     int starttls_ftp;

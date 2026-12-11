@@ -1158,6 +1158,7 @@ static const struct {
   {"ssh-weak-key-exchange", "SSH key exchange with SHA-1 or a small group"},
   {"ike-no-proposal", "IKEv2 responder accepted no proposal"},
   {"ike-pq-key-exchange", "No post-quantum IKEv2 key exchange"},
+  {"ike-pq-kex-unproven", "IKEv2 ML-KEM key exchange does not complete"},
 };
 
 
@@ -1653,6 +1654,7 @@ static int ike_parse(const unsigned char *m, size_t len, const unsigned char spi
   if (end < 28 || end > len)
     return 0;
 
+  memcpy(out->spi_r, m + 8, 8);
   int next = m[16];
   for (size_t pos = 28; next != 0;) {
     if (pos + 4 > end)
@@ -1665,6 +1667,17 @@ static int ike_parse(const unsigned char *m, size_t len, const unsigned char spi
     if (next == 33 && !out->has_sa) { /* SA */
       if (!ike_parse_sa(body, b_len, out))
         return 0;
+    } else if (next == 34 && out->ke_data_len == 0) { /* KE: group (2), reserved (2), data. */
+      if (b_len < 5 || b_len - 4 > IKE_KE_DATA_MAX)
+        return 0;
+      out->ke_group = (uint16_t)get16(body);
+      memcpy(out->ke_data, body + 4, b_len - 4);
+      out->ke_data_len = b_len - 4;
+    } else if (next == 40 && out->nonce_len == 0) { /* Nonce */
+      if (b_len < 16 || b_len > IKE_NONCE_MAX)
+        return 0;
+      memcpy(out->nonce, body, b_len);
+      out->nonce_len = b_len;
     } else if (next == 41) { /* Notify: protocol (1), SPI size (1), type (2), SPI, data. */
       if (b_len < 4 || 4 + (size_t)body[1] > b_len)
         return 0;
@@ -1685,6 +1698,59 @@ static int ike_parse(const unsigned char *m, size_t len, const unsigned char spi
     pos += p_len;
   }
   return 1;
+}
+
+/* Finds the Encrypted payload (SK, RFC 7296 section 3.14) of a response to our request 'message_id' of type 'exchange'.  It
+   must be the last payload, and it must hold at least a header.  Sets '*sk_pos' to its offset.  The input is untrusted:
+   nothing is decrypted or authenticated here. */
+int pqc_ike_find_encrypted(const unsigned char *m, size_t len, const unsigned char spi_i[8], const unsigned char spi_r[8],
+                           int exchange, uint32_t message_id, size_t *sk_pos) {
+  if (m == NULL || len < 28 || memcmp(m, spi_i, 8) != 0 || memcmp(m + 8, spi_r, 8) != 0 || (m[17] >> 4) != 2 || m[18] != exchange ||
+      (m[19] & 0x28) != 0x20 /* A response, from the responder. */ ||
+      ((uint32_t)m[20] << 24 | (uint32_t)m[21] << 16 | (uint32_t)m[22] << 8 | m[23]) != message_id)
+    return 0;
+  size_t end = (size_t)m[24] << 24 | (size_t)m[25] << 16 | (size_t)m[26] << 8 | m[27];
+  if (end < 28 || end > len)
+    return 0;
+  int next = m[16];
+  for (size_t pos = 28; next != 0;) {
+    if (pos + 4 > end)
+      return 0;
+    size_t p_len = get16(m + pos + 2);
+    if (p_len < 4 || pos + p_len > end)
+      return 0;
+    if (next == 46) {
+      if (pos + p_len != end || p_len < 8)
+        return 0;
+      *sk_pos = pos;
+      return 1;
+    }
+    next = m[pos];
+    pos += p_len;
+  }
+  return 0;
+}
+
+/* Walks a chain of decrypted payloads that starts with type 'first', and finds the first payload of type 'type'.  Returns
+   1 with its body, 0 if there is none, and -1 if the chain is malformed.  The input is untrusted. */
+int pqc_ike_inner_payload(const unsigned char *p, size_t len, int first, int type, const unsigned char **body, size_t *body_len) {
+  int next = first, found = 0;
+  size_t pos = 0;
+  while (next != 0) {
+    if (pos + 4 > len)
+      return -1;
+    size_t p_len = get16(p + pos + 2);
+    if (p_len < 4 || pos + p_len > len)
+      return -1;
+    if (next == type && !found) {
+      *body = p + pos + 4;
+      *body_len = p_len - 4;
+      found = 1;
+    }
+    next = p[pos];
+    pos += p_len;
+  }
+  return found;
 }
 
 static int ike_is_mlkem(uint16_t id) {
@@ -1720,11 +1786,26 @@ void pqc_ike_assess(const struct pqc_ike_reply *ike, struct pqc_report *rep) {
       additional = i + 1;
     }
 
-  if (mlkem && additional)
-    add(rep, "ike-pq-key-exchange", PQC_PASS, NULL, NULL, "IKEv2 negotiates %s as additional key exchange %d, after %s (RFC 9370)",
-        pqc_ike_transform_name(4, mlkem), additional, pqc_ike_transform_name(4, ike->ke));
+  /* With --ike-prove, a responder that chooses ML-KEM but can't complete an exchange with it gets no credit for it. */
+  if (mlkem && ike->proof == PQC_SSH_PROOF_FAILED) {
+    add(rep, "ike-pq-kex-unproven", PQC_FAIL, "Check the VPN gateway and anything in front of it: the key exchange it chooses does not work, so it is not counted here.", SRC_IKE,
+        "The IKEv2 responder chooses %s, but an exchange with it does not complete: %s", pqc_ike_transform_name(4, mlkem), ike->proof_error);
+    mlkem = 0;
+  }
+  char how[96];
+  if (additional)
+    snprintf(how, sizeof(how), " as additional key exchange %d, after %s (RFC 9370)", additional, pqc_ike_transform_name(4, ike->ke));
+  else
+    snprintf(how, sizeof(how), " as its only key exchange");
+
+  if (mlkem && ike->proof == PQC_SSH_PROOF_PROVEN)
+    add(rep, "ike-pq-key-exchange", PQC_PASS, NULL, NULL, "IKEv2 negotiates %s%s. The responder's IKE_AUTH response was protected with keys from it",
+        pqc_ike_transform_name(4, mlkem), how);
+  else if (mlkem && ike->proof == PQC_SSH_PROOF_UNVERIFIED)
+    add(rep, "ike-pq-key-exchange", PQC_WARN, "Scan again later. Some gateways don't answer an IKE_AUTH they can't match to a peer, so this may not be a fault.", NULL,
+        "IKEv2 negotiates %s%s, but no protected IKE_AUTH response came to verify it (%s)", pqc_ike_transform_name(4, mlkem), how, ike->proof_error);
   else if (mlkem)
-    add(rep, "ike-pq-key-exchange", PQC_PASS, NULL, NULL, "IKEv2 negotiates %s as its only key exchange", pqc_ike_transform_name(4, mlkem));
+    add(rep, "ike-pq-key-exchange", PQC_PASS, NULL, NULL, "IKEv2 negotiates %s%s", pqc_ike_transform_name(4, mlkem), how);
   else
     add(rep, "ike-pq-key-exchange", PQC_FAIL, "Add ML-KEM as an additional key exchange (RFC 9370). With strongSwan 6 or later, for example: proposals = aes256gcm16-prfsha384-x25519-ke1_mlkem768.", SRC_IKE "; NSA PP-26-4956, action 2",
         "No ML-KEM key exchange: IPsec keys agreed today are exposed to 'harvest now, decrypt later'%s",

@@ -44,6 +44,18 @@ def main(d):
     header = os.urandom(16) + bytes([33, 0x20, 34, 0x20]) + struct.pack(">I", 0)  # The harness uses the first 8 bytes as our SPI.
     write("ike_response", 3, header + struct.pack(">I", 28 + len(sa) + len(notify)) + sa + notify)
 
+    # The same response with KE and Nonce payloads, which --ike-prove reads.
+    ke = bytes([40, 0]) + struct.pack(">H", 8 + 32) + struct.pack(">HH", 31, 0) + os.urandom(32)
+    nonce = bytes([41, 0]) + struct.pack(">H", 4 + 32) + os.urandom(32)
+    sa_ke = bytes([34]) + sa[1:]
+    write("ike_response_ke", 3, header + struct.pack(">I", 28 + len(sa_ke) + len(ke) + len(nonce) + len(notify)) + sa_ke + ke + nonce + notify)
+
+    # A protected IKE_AUTH response (message 2): its Encrypted payload, then the same bytes as decrypted payloads.
+    inner = bytes([0, 0]) + struct.pack(">H", 8) + bytes([0, 0]) + struct.pack(">H", 24)
+    sk = bytes([41, 0]) + struct.pack(">H", 4 + 8 + len(inner) + 16) + os.urandom(8) + inner + os.urandom(16)
+    write("ike_protected", 5, os.urandom(16) + bytes([46, 0x20, 35, 0x20]) + struct.pack(">II", 2, 28 + len(sk)) + sk)
+    write("ike_inner", 6, bytes([34, 41]) + bytes([41, 0]) + struct.pack(">H", 8) + struct.pack(">HH", 36, 0) + inner)
+
     write("http_response", 4, b"HTTP/1.1 200 OK\r\nServer: nginx/1.27.4\r\nX-Powered-By: PHP/8.3\r\n\r\n")
 
 

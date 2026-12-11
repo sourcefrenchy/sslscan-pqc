@@ -200,6 +200,10 @@ Assess an SSH server's post-quantum readiness instead of TLS, from the key excha
 .br
 Assess an IKEv2 responder (IPsec VPN) instead of TLS: send an IKE_SA_INIT request offering ML-KEM, as the main key exchange and as an additional one (RFC 9370), and report which proposal it chooses. Nothing is authenticated or set up. The default port is UDP 500. In a \fB\-\-targets\fR file, a line ike://host[:port] does this for one host.
 .TP
+.B \-\-ike\-prove
+.br
+With \fB\-\-ike\fR, when the responder chooses ML-KEM, run the exchange again up to IKE_AUTH and check that the responder's IKE_AUTH response is protected with keys that include the ML-KEM shared secret. The IKE_AUTH request has a made-up identity and can never authenticate, but the gateway logs it as a failed authentication, so this is off by default. A responder that chooses ML-KEM but can't complete it gets the FAIL finding ike-pq-kex-unproven; no answer gives a WARN.
+.TP
 .B \-\-policy=<id>
 .br
 With \fB\-\-pqc\fR, report the deadlines of one rulebook: \fBnist\fR (the default, NIST IR 8547), \fBus-federal\fR (EO 14412), \fBcnsa2\fR, \fBuk-ncsc\fR, \fBeu\fR, \fBasd\fR or \fBchrome\fR. A requirement that is not met is INFO, WARN within a year of its deadline, and FAIL once it has passed.
