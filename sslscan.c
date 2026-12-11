@@ -7898,7 +7898,10 @@ static void pqcCheckQuic(struct sslCheckOptions *options, struct pqc_facts *fact
   int fd = -1;
 
   facts->quic_tested = 1;
-  if (ctx == NULL || peer == NULL || !SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768:X25519:P-256:P-384"))
+  /* Key shares for X25519MLKEM768 and X25519, as browsers send them, so a classical server answers without a
+     HelloRetryRequest. OpenSSL before 3.5 doesn't know the '*' syntax and gets the same groups with one key share. */
+  if (ctx == NULL || peer == NULL ||
+      (!SSL_CTX_set1_groups_list(ctx, "*X25519MLKEM768:*X25519:P-256:P-384") && !SSL_CTX_set1_groups_list(ctx, "X25519MLKEM768:X25519:P-256:P-384")))
     goto done;
   SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL); /* Only the key exchange is tested; certificates come from TCP. */
   if (options->h_addrtype == AF_INET) {
