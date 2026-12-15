@@ -17,7 +17,7 @@
 
 | I want to… | Go to |
 |---|---|
-| **Get started** | [What you get](#what-you-get) · [Why now](#why-now) · [Install](#install) |
+| **Get started** | [What you get](#what-you-get) · [Why now?](#why-now) · [Install](#install) |
 | **Scan** | [A web server](#scan) · [Many hosts](#many-hosts) · [HTTP/3](#http3) · [SSH](#ssh) · [IPsec VPNs](#ikev2-ipsec-vpns) · [Behind a CDN](#behind-a-cdn) |
 | **Understand the result** | [Verdicts](#verdicts) · [Guidance](#guidance) · [Deadlines](#deadlines) · [What is checked](#what-is-checked) · [Limits](#limits) |
 | **Fix it** | [Configuration to paste](#configuration-to-paste) |
@@ -57,7 +57,7 @@ Fix first:
   <img src="docs/report.png" alt="The HTML report: 3 of 6 hosts have post-quantum key exchange, a bar with the verdicts, and what to fix first" width="640">
 </p>
 
-## Why now
+## Why now?
 
 - **The standards are ready.** NIST published ML-KEM, ML-DSA and SLH-DSA in August 2024. In October 2026 its final transition plan, [IR 8547](https://csrc.nist.gov/pubs/ir/8547/final), set the dates: RSA and elliptic curves are deprecated after 2030 and disallowed after 2035.
 - **NSA said to move immediately.** On 2 December 2026 it [told National Security Systems to speed up](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/), citing undisclosed findings by AI companies as well as quantum computing, and published [a list of actions](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF). A [joint US government statement](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities) adds that the findings are not an immediate and widespread threat.
