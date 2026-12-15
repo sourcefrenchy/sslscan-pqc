@@ -4,6 +4,15 @@
 
 **A fork of [rbsec/sslscan](https://github.com/rbsec/sslscan) that adds post-quantum readiness checks.** It is maintained as a fork in its own right. Everything else is the work of rbsec and the sslscan contributors, under the same licence.
 
+| I want to… | Go to |
+|---|---|
+| **Get started** | [Install](#install) · [Scan a server](#using-it) · [What's new](#whats-new-in-224-pqc5) · [Why now](#why-now) |
+| **Scan more than one website** | [Many hosts](#many-hosts) · [SSH](#ssh) · [IPsec VPNs](#ikev2-ipsec-vpns) · [Behind a CDN](#behind-a-cdn) |
+| **Fix what it finds** | [Configuration to paste](#configuration-to-paste) · [Deadlines](#deadlines) |
+| **Report and follow up** | [HTML report](#html-report) · [What changed](#what-changed) |
+| **Automate it** | [CI](#use-in-ci) · [JSON](#json-output) · [CBOM and SARIF](#cbom-and-sarif) |
+| **Work on it** | [Building](#building) · [Everything else](#everything-else) · [Report a vulnerability](SECURITY.md) |
+
 | | |
 |---|---|
 | Forked on | 8 December 2026 |
