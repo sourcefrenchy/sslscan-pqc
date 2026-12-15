@@ -58,7 +58,9 @@ Fix first:
      api.localhost:8444, intranet.localhost:8445
 ```
 
-<img src="docs/report.png" alt="The HTML report: 3 of 6 hosts have post-quantum key exchange, a bar with the verdicts, and what to fix first" width="640">
+<p align="center">
+  <img src="docs/report.png" alt="The HTML report: 3 of 6 hosts have post-quantum key exchange, a bar with the verdicts, and what to fix first" width="640">
+</p>
 
 ## Install
 
