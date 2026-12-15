@@ -2,6 +2,17 @@
 
 [![ci](https://github.com/sourcefrenchy/sslscan-pqc/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/sourcefrenchy/sslscan-pqc/actions/workflows/ci.yml)
 
+```text
+             _
+ ___   ___  | |  ___    ___    __ _   _ __            _ __     __ _    ___
+/ __| / __| | | / __|  / __|  / _` | | '_ \   _____  | '_ \   / _` |  / __|
+\__ \ \__ \ | | \__ \ | (__  | (_| | | | | | |_____| | |_) | | (_| | | (__
+|___/ |___/ |_| |___/  \___|  \__,_| |_| |_|         | .__/   \__, |  \___|
+                                                     |_|         |_|
+
+        harvest now, decrypt later?   not on our watch.
+```
+
 **A fork of [rbsec/sslscan](https://github.com/rbsec/sslscan) that adds post-quantum readiness checks.** It is maintained as a fork in its own right. Everything else is the work of rbsec and the sslscan contributors, under the same licence.
 
 | I want to… | Go to |
