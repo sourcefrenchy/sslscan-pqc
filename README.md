@@ -17,7 +17,7 @@
 
 | I want to… | Go to |
 |---|---|
-| **Get started** | [What you get](#what-you-get) · [Install](#install) · [Why now](#why-now) |
+| **Get started** | [What you get](#what-you-get) · [Why now](#why-now) · [Install](#install) |
 | **Scan** | [A web server](#scan) · [Many hosts](#many-hosts) · [HTTP/3](#http3) · [SSH](#ssh) · [IPsec VPNs](#ikev2-ipsec-vpns) · [Behind a CDN](#behind-a-cdn) |
 | **Understand the result** | [Verdicts](#verdicts) · [Guidance](#guidance) · [Deadlines](#deadlines) · [What is checked](#what-is-checked) · [Limits](#limits) |
 | **Fix it** | [Configuration to paste](#configuration-to-paste) |
@@ -56,6 +56,14 @@ Fix first:
 <p align="center">
   <img src="docs/report.png" alt="The HTML report: 3 of 6 hosts have post-quantum key exchange, a bar with the verdicts, and what to fix first" width="640">
 </p>
+
+## Why now
+
+- **The standards are ready.** NIST published ML-KEM, ML-DSA and SLH-DSA in August 2024. In October 2026 its final transition plan, [IR 8547](https://csrc.nist.gov/pubs/ir/8547/final), set the dates: RSA and elliptic curves are deprecated after 2030 and disallowed after 2035.
+- **NSA said to move immediately.** On 2 December 2026 it [told National Security Systems to speed up](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/), citing undisclosed findings by AI companies as well as quantum computing, and published [a list of actions](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF). A [joint US government statement](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities) adds that the findings are not an immediate and widespread threat.
+- **Industry backed it the same day.** Amazon, Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI and Oracle published a [joint statement](https://www.anthropic.com/news/joint-statement-post-quantum-cryptography) supporting a move to the NIST standards as soon as possible.
+
+Traffic recorded today can be decrypted later, so key exchange comes first. This fork answers two questions about a server: is it ready, and what should be fixed next? [The status report](docs/pqc-status-2026-12-08.md) has the details and sources. This project is independent and not endorsed by any of these organisations.
 
 ## Install
 
@@ -292,14 +300,6 @@ The conditions are `unreachable`; and with `--pqc`, `--ssh` or `--ike` a verdict
 `--sarif=<file>` writes the FAIL findings as errors and the WARN ones as warnings in a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) log, one rule for each finding id. It needs `--pqc`, `--ssh` or `--ike`. Each result points at the endpoint (`https://host:port/`, `ssh://host:port` or `ike://host:port`), not at a file, so tools that place results on source lines may show them without a location. Hosts that can't be reached are left out; use `--fail-on=unreachable` for those.
 
 Both accept `-` for stdout, if no other output uses it, and are written when the scan ends, as is `--html`.
-
-## Why now
-
-- **The standards are ready.** NIST published ML-KEM, ML-DSA and SLH-DSA in August 2024. In October 2026 its final transition plan, [IR 8547](https://csrc.nist.gov/pubs/ir/8547/final), set the dates: RSA and elliptic curves are deprecated after 2030 and disallowed after 2035.
-- **NSA said to move immediately.** On 2 December 2026 it [told National Security Systems to speed up](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4662430/nsa-advises-immediate-transition-to-post-quantum-cryptography-to-protect-nation/), citing undisclosed findings by AI companies as well as quantum computing, and published [a list of actions](https://media.defense.gov/2026/Dec/01/2004039413/-1/-1/0/CSA_Immediate_Actions_Push_Toward_PQC.PDF). A [joint US government statement](https://www.cisa.gov/news-events/news/joint-statement-recent-advances-cryptographic-and-cybersecurity-capabilities) adds that the findings are not an immediate and widespread threat.
-- **Industry backed it the same day.** Amazon, Anthropic, Apple, Cloudflare, Google, Meta, Microsoft, OpenAI and Oracle published a [joint statement](https://www.anthropic.com/news/joint-statement-post-quantum-cryptography) supporting a move to the NIST standards as soon as possible.
-
-Traffic recorded today can be decrypted later, so key exchange comes first. This fork answers two questions about a server: is it ready, and what should be fixed next? [The status report](docs/pqc-status-2026-12-08.md) has the details and sources. This project is independent and not endorsed by any of these organisations.
 
 ## Building
 
