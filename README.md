@@ -6,7 +6,7 @@
 
 | I want to… | Go to |
 |---|---|
-| **Get started** | [Install](#install) · [Scan a server](#using-it) · [What's new](#whats-new-in-224-pqc5) · [Why now](#why-now) |
+| **Get started** | [Install](#install) · [Scan a server](#using-it) · [What's new](#whats-new) · [Why now](#why-now) |
 | **Scan more than one website** | [Many hosts](#many-hosts) · [SSH](#ssh) · [IPsec VPNs](#ikev2-ipsec-vpns) · [Behind a CDN](#behind-a-cdn) |
 | **Fix what it finds** | [Configuration to paste](#configuration-to-paste) · [Deadlines](#deadlines) |
 | **Report and follow up** | [HTML report](#html-report) · [What changed](#what-changed) |
@@ -19,7 +19,7 @@
 | Forked from | `master` at [`27a1663`](https://github.com/rbsec/sslscan/commit/27a166306f0b0a4fd6a1038df4e715b590782795) (4 December 2026), two commits after release 2.2.4 |
 | Branch | `master` |
 
-## What's new in 2.2.4-pqc5
+## What's new
 
 Scan a whole estate, see what to fix first, and notice when something gets worse.
 
