@@ -2,6 +2,11 @@ name: ci
 
 on: push
 
+# Only the newest commit of a branch matters, and the jobs that can run at the same time are limited.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
