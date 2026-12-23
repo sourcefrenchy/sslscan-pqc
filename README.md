@@ -182,7 +182,7 @@ For CNSA, the scanner connects as a CNSA client would, with CNSA algorithms firs
 
 | `--policy=` | Requirement | Due |
 |---|---|---|
-| `nist` (default) | NIST post-quantum key establishment and signatures ([NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/ipd)) | end of 2035 |
+| `nist` (default) | NIST post-quantum key establishment and signatures ([NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final)) | end of 2035 |
 | `us-federal` | the same, for high-value federal systems ([EO 14412](https://www.federalregister.gov/documents/2026/06/25/2026-12909/securing-the-nation-against-advanced-cryptographic-attacks)) | key establishment by 31 Dec 2030, signatures by 31 Dec 2031 |
 | `cnsa2` | CNSA 2.0, for new National Security Systems | 1 Jan 2027 |
 | `uk-ncsc` | NCSC post-quantum key exchange, for the highest-priority systems | 2031 |
