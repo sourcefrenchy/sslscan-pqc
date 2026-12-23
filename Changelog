@@ -1,6 +1,15 @@
 Changelog
 =========
 
+Version: 2.2.4-pqc6
+Date   : 23/12/2026
+Author : jmamblat <jmamblat@icloud.com>
+Changes: The following are a list of changes
+		 > Sign SHA256SUMS with ML-DSA-87 too (SHA256SUMS.mldsa87, checked with release-key.pem)
+		 > Recognise Merkle Tree Certificates (draft-ietf-plants-merkle-tree-certs-09) and show their CA and proof (--pqc)
+		 > Ask for the trust anchor IDs a server can serve (draft-ietf-tls-trust-anchor-ids-08), then for the certificate that matches them (--pqc)
+		 > Test the scan against the endpoints of a published ground-truth dataset for ML-KEM reporting (arXiv:2612.05462)
+
 Version: 2.2.4-pqc5
 Date   : 15/12/2026
 Author : jmamblat <jmamblat@icloud.com>

@@ -172,6 +172,102 @@ static void test_chain_that_does_not_verify(void) {
   CHECK(severity(&r, "chain-invalid") < 0);
 }
 
+static void test_relative_oid(void) {
+  char out[48];
+  static const unsigned char ok[] = {0x81, 0xfd, 0x59, 0x01}, non_minimal[] = {0x80, 0x01}, unfinished[] = {0x81}, big[] = {0x90, 0x80, 0x80, 0x80, 0x80, 0x00};
+  CHECK(pqc_relative_oid_text(ok, sizeof(ok), out, sizeof(out)) == 2 && strcmp(out, "32473.1") == 0);
+  CHECK(pqc_relative_oid_text(non_minimal, sizeof(non_minimal), out, sizeof(out)) == 0);
+  CHECK(pqc_relative_oid_text(unfinished, sizeof(unfinished), out, sizeof(out)) == 0);
+  CHECK(pqc_relative_oid_text(big, sizeof(big), out, sizeof(out)) == 0); /* Over 32 bits. */
+  CHECK(pqc_relative_oid_text(ok, sizeof(ok), out, 7) == 0 && out[0] == '\0'); /* Doesn't fit. */
+}
+
+static void test_mtc_proof(void) {
+  struct pqc_mtc_proof m;
+  /* No extensions, subtree [0, 8), one hash of proof, one cosignature by 32473.1 with a 2-byte signature. */
+  unsigned char one[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 32,
+                         1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+                         0, 0, 9, 4, 0x81, 0xfd, 0x59, 0x01, 0, 2, 0xaa, 0xbb};
+  CHECK(pqc_parse_mtc_proof(one, sizeof(one), &m) == 1 && m.n_signatures == 1 && m.end == 8 && m.proof_len == 32);
+  CHECK(pqc_parse_mtc_proof(one, sizeof(one) - 1, &m) == 0);
+  unsigned char landmark[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0};
+  CHECK(pqc_parse_mtc_proof(landmark, sizeof(landmark), &m) == 1 && m.n_signatures == 0);
+  unsigned char trailing[sizeof(landmark) + 1] = {0};
+  memcpy(trailing, landmark, sizeof(landmark));
+  CHECK(pqc_parse_mtc_proof(trailing, sizeof(trailing), &m) == 0);
+  /* Cosigners must be sorted, shorter IDs first, and unique. */
+  unsigned char sorted[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 9, 1, 5, 0, 0, 2, 0x81, 0x01, 0, 0};
+  CHECK(pqc_parse_mtc_proof(sorted, sizeof(sorted), &m) == 1 && m.n_signatures == 2);
+  unsigned char unsorted[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 9, 2, 0x81, 0x01, 0, 0, 1, 5, 0, 0};
+  CHECK(pqc_parse_mtc_proof(unsorted, sizeof(unsorted), &m) == 0);
+  unsigned char twice[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 8, 1, 5, 0, 0, 1, 5, 0, 0};
+  CHECK(pqc_parse_mtc_proof(twice, sizeof(twice), &m) == 0);
+  unsigned char empty_id[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 3, 0, 0, 0};
+  CHECK(pqc_parse_mtc_proof(empty_id, sizeof(empty_id), &m) == 0);
+}
+
+static void test_trust_anchor_list(void) {
+  char out[64];
+  static const unsigned char two[] = {0, 10, 4, 0x81, 0xfd, 0x59, 0x01, 4, 0x81, 0xfd, 0x59, 0x02};
+  CHECK(pqc_parse_trust_anchors(two, sizeof(two), out, sizeof(out)) == 2 && strcmp(out, "32473.1 32473.2") == 0);
+  CHECK(pqc_parse_trust_anchors(two, sizeof(two), out, 10) == 2 && strcmp(out, "32473.1") == 0); /* Only what fits. */
+  CHECK(pqc_parse_trust_anchors(two, sizeof(two) - 1, out, sizeof(out)) == -1);
+  static const unsigned char empty[] = {0, 0}, zero_length[] = {0, 1, 0}, bad_oid[] = {0, 2, 1, 0x81};
+  CHECK(pqc_parse_trust_anchors(empty, sizeof(empty), out, sizeof(out)) == 0);
+  CHECK(pqc_parse_trust_anchors(zero_length, sizeof(zero_length), out, sizeof(out)) == -1);
+  CHECK(pqc_parse_trust_anchors(bad_oid, sizeof(bad_oid), out, sizeof(out)) == -1);
+}
+
+static struct pqc_cert mtc_cert(enum pqc_key_type type, int bits) {
+  struct pqc_cert c = cert("mtc", type, bits, 0, 0);
+  c.is_mtc = 1;
+  c.sig_is_pq = 1;
+  snprintf(c.sig_name, sizeof(c.sig_name), "MTC proof, 1 cosignature");
+  snprintf(c.mtc_ca, sizeof(c.mtc_ca), "32473.1");
+  return c;
+}
+
+static void test_mtc_chain(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+
+  /* Only clients that ask for it get the Merkle Tree Certificate. */
+  f.n_chains = 2;
+  f.chains[1].label = "clients that trust the server's trust anchor IDs";
+  f.chains[1].n_certs = 1;
+  f.chains[1].certs[0] = mtc_cert(PQC_KEY_EC, 384);
+  snprintf(f.chains[1].verify_error, sizeof(f.chains[1].verify_error), "not checked");
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "merkle-tree-certificate") == PQC_INFO);
+  CHECK(find(&r, "merkle-tree-certificate") && strstr(find(&r, "merkle-tree-certificate")->text, "CA 32473.1"));
+  CHECK(severity(&r, "chain-invalid") < 0);
+  CHECK(r.verdict == PQC_KEX_READY);
+
+  /* Everyone gets it: there is no CA key, so no P-256 one, and nothing says to serve intermediates. */
+  f.n_chains = 1;
+  f.chains[0] = f.chains[1];
+  pqc_assess(&f, &r);
+  CHECK(r.chrome2027.result == PQC_YES && severity(&r, "p256-ca") == PQC_PASS);
+  CHECK(strstr(find(&r, "pq-authentication")->text, "handshake signature is still classical"));
+
+  /* With an ML-DSA key it is a post-quantum chain, but one that can't be checked, so never the full verdict. */
+  f.chains[0].certs[0] = mtc_cert(PQC_KEY_MLDSA, 65);
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "pq-authentication") == PQC_PASS);
+  CHECK(r.verdict == PQC_KEX_READY);
+  CHECK(r.nist_sig.result == PQC_UNKNOWN); /* Its proof was never checked. */
+}
+
+static void test_trust_anchor_ids_without_mtc(void) {
+  struct pqc_facts f = good_site();
+  struct pqc_report r;
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "merkle-tree-certificate") < 0);
+  snprintf(f.ta_ids, sizeof(f.ta_ids), "32473.1");
+  pqc_assess(&f, &r);
+  CHECK(severity(&r, "merkle-tree-certificate") == PQC_INFO && strstr(find(&r, "merkle-tree-certificate")->text, "32473.1"));
+}
+
 static void test_composite_oids(void) {
   char name[48];
   CHECK(pqc_composite_mldsa("1.3.6.1.5.5.7.6.37", name, sizeof(name)) == 44);
@@ -1543,6 +1639,11 @@ int main(void) {
   test_incomplete_chain_is_unknown();
   test_chain_that_does_not_verify();
   test_composite_oids();
+  test_relative_oid();
+  test_mtc_proof();
+  test_trust_anchor_list();
+  test_mtc_chain();
+  test_trust_anchor_ids_without_mtc();
   test_composite_chain();
   test_mldsa_only_server();
   test_hrr_upgrade();

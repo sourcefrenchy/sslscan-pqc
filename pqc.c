@@ -23,6 +23,8 @@
 #define SRC_MOZILLA "Mozilla, 3 Dec 2026"
 #define SRC_CABF "CA/Browser Forum ballot SC-081"
 #define SRC_IKE "draft-ietf-ipsecme-ikev2-mlkem; RFC 9370"
+#define SRC_MTC "draft-ietf-plants-merkle-tree-certs-09"
+#define SRC_TAI "draft-ietf-tls-trust-anchor-ids-08"
 
 #define DAY 86400
 /* When public CAs may issue certificates valid for at most 200, 100 and 47 days (ballot SC-081). */
@@ -101,6 +103,116 @@ int pqc_composite_mldsa(const char *oid, char *name, size_t len) {
   if (name != NULL && len > 0)
     snprintf(name, len, "%s", n);
   return atoi(n + 5);
+}
+
+/* Writes the contents of a DER RELATIVE-OID, such as a trust anchor ID, as dotted text ("32473.1").  Returns the number
+   of arcs, or 0 if it is malformed or doesn't fit.  The input is untrusted. */
+int pqc_relative_oid_text(const unsigned char *p, size_t len, char *out, size_t out_len) {
+  size_t used = 0;
+  int arcs = 0;
+
+  if (out == NULL || out_len == 0)
+    return 0;
+  out[0] = '\0';
+  for (size_t i = 0; i < len;) {
+    uint64_t arc = 0;
+    if (p[i] == 0x80) /* Not the shortest encoding. */
+      return 0;
+    do {
+      if (i >= len || arc > (UINT32_MAX >> 7))
+        return 0;
+      arc = (arc << 7) | (p[i] & 0x7f);
+    } while (p[i++] & 0x80);
+    int n = snprintf(out + used, out_len - used, "%s%llu", arcs ? "." : "", (unsigned long long)arc);
+    if (n < 0 || (size_t)n >= out_len - used) {
+      out[0] = '\0';
+      return 0;
+    }
+    used += (size_t)n;
+    arcs++;
+  }
+  return arcs;
+}
+
+static int read_be(const unsigned char *p, size_t len, size_t *pos, int bytes, uint64_t *out) {
+  if (*pos > len || len - *pos < (size_t)bytes)
+    return 0;
+  *out = 0;
+  for (int i = 0; i < bytes; i++)
+    *out = (*out << 8) | p[(*pos)++];
+  return 1;
+}
+
+/* Parses the signatureValue of a Merkle Tree Certificate (draft-ietf-plants-merkle-tree-certs-09, section 6.2): an MTCProof,
+   with nothing after it.  Cosigner IDs must be unique and sorted, shorter ones first.  Returns 1 if well formed.  The
+   input is untrusted. */
+int pqc_parse_mtc_proof(const unsigned char *p, size_t len, struct pqc_mtc_proof *out) {
+  size_t pos = 0;
+  uint64_t n = 0, list_end = 0;
+  const unsigned char *last_id = NULL;
+  size_t last_len = 0;
+
+  memset(out, 0, sizeof(*out));
+  if (!read_be(p, len, &pos, 2, &n) || len - pos < n) /* extensions */
+    return 0;
+  pos += n;
+  if (!read_be(p, len, &pos, 6, &out->start) || !read_be(p, len, &pos, 6, &out->end))
+    return 0;
+  if (!read_be(p, len, &pos, 2, &n) || len - pos < n) /* inclusion_proof */
+    return 0;
+  out->proof_len = (size_t)n;
+  pos += n;
+  if (!read_be(p, len, &pos, 3, &n) || len - pos != n) /* signatures, and nothing after them */
+    return 0;
+  list_end = pos + n;
+  while (pos < list_end) {
+    uint64_t id_len = 0, sig_len = 0;
+    if (!read_be(p, list_end, &pos, 1, &id_len) || id_len == 0 || list_end - pos < id_len)
+      return 0;
+    const unsigned char *id = p + pos;
+    pos += id_len;
+    if (last_id != NULL && (id_len < last_len || (id_len == last_len && memcmp(id, last_id, id_len) <= 0)))
+      return 0;
+    last_id = id;
+    last_len = (size_t)id_len;
+    if (!read_be(p, list_end, &pos, 2, &sig_len) || list_end - pos < sig_len)
+      return 0;
+    pos += sig_len;
+    out->n_signatures++;
+  }
+  return 1;
+}
+
+/* Parses a list of trust anchor IDs (draft-ietf-tls-trust-anchor-ids-08, section 5.1), as servers send in
+   EncryptedExtensions, and writes them as dotted text separated by spaces.  Returns how many there are, or -1 if the
+   list is malformed.  IDs that don't fit in 'out' are counted but left out.  The input is untrusted. */
+int pqc_parse_trust_anchors(const unsigned char *p, size_t len, char *out, size_t out_len) {
+  size_t pos = 0, used = 0;
+  uint64_t n = 0;
+  int count = 0;
+
+  if (out_len > 0)
+    out[0] = '\0';
+  if (!read_be(p, len, &pos, 2, &n) || len - pos != n)
+    return -1;
+  while (pos < len) {
+    uint64_t id_len = 0;
+    char text[64];
+    if (!read_be(p, len, &pos, 1, &id_len) || id_len == 0 || id_len > 32 || len - pos < id_len)
+      return -1;
+    if (!pqc_relative_oid_text(p + pos, (size_t)id_len, text, sizeof(text)))
+      return -1;
+    pos += id_len;
+    if (out_len > used + 1) {
+      int w = snprintf(out + used, out_len - used, "%s%s", count ? " " : "", text);
+      if (w > 0 && (size_t)w < out_len - used)
+        used += (size_t)w;
+      else
+        out[used] = '\0';
+    }
+    count++;
+  }
+  return count;
 }
 
 int pqc_group_is_standard_pq(uint16_t id) {
@@ -335,11 +447,16 @@ static int chain_is_complete(const struct pqc_chain *ch) {
   return ch->trusted || (ch->n_certs > 0 && ch->certs[ch->n_certs - 1].self_signed);
 }
 
+/* A Merkle Tree Certificate stands alone: no CA key signs it, and its proof needs tree heads that only relying parties have. */
+static int chain_is_mtc(const struct pqc_chain *ch) {
+  return ch->n_certs > 0 && ch->certs[0].is_mtc;
+}
+
 /* A profile can't be confirmed if part of the chain was never seen. */
 static void chain_seen(struct pqc_profile *p, const struct pqc_chain *ch) {
   if (p->result == PQC_YES && !chain_is_complete(ch)) {
     p->result = PQC_UNKNOWN;
-    snprintf(p->missing, sizeof(p->missing), "the root CA was not seen");
+    snprintf(p->missing, sizeof(p->missing), chain_is_mtc(ch) ? "the Merkle Tree Certificate's proof can't be checked" : "the root CA was not seen");
   }
 }
 
@@ -584,7 +701,7 @@ static void assess_chrome_deadline(const struct pqc_facts *f, struct pqc_report 
     rep->chrome2027.result = PQC_UNKNOWN;
     add(rep, "p256-ca", PQC_WARN, "If this is a public CA, replace the certificate before 15 March 2027. If it is private, rebuild the CA on P-384, or on ML-DSA if clients allow.", SRC_NSA4,
         "CA '%s' has a P-256 key, but the chain does not reach a root in the local trust store", ca->subject);
-  } else if (chain_is_complete(main_chain)) {
+  } else if (chain_is_complete(main_chain) || chain_is_mtc(main_chain)) {
     rep->chrome2027.result = PQC_YES;
     add(rep, "p256-ca", PQC_PASS, NULL, NULL, "No P-256 CA key in the chain (Chrome's 15 March 2027 change)");
   } else {
@@ -627,7 +744,14 @@ static void assess_certificates(const struct pqc_facts *f, struct pqc_report *re
   for (int i = 0; i < f->n_chains && pq < 0; i++)
     if (key_is_pq(&f->chains[i].certs[0]))
       pq = i;
-  if (pq < 0)
+  int mtc = -1;
+  for (int i = 0; i < f->n_chains && mtc < 0; i++)
+    if (chain_is_mtc(&f->chains[i]))
+      mtc = i;
+  if (pq < 0 && mtc >= 0)
+    add(rep, "pq-authentication", PQC_INFO, "Use an ML-DSA key in the Merkle Tree Certificate.", SRC_CHROME,
+        "The Merkle Tree Certificate replaces CA signatures, but the server's own key is %s, so its handshake signature is still classical", f->chains[mtc].certs[0].key_name);
+  else if (pq < 0)
     add(rep, "pq-authentication", PQC_INFO, "Public sites: wait for Merkle Tree Certificates and automate renewal now. Private PKI: start an ML-DSA CA.", SRC_CHROME "; NSA PP-26-4956, action 3; NIST IR 8547",
         "Certificates use classical signatures. This is not a 'decrypt later' risk, but NIST deprecates them all after 2030, P-384 and RSA-3072 included, and disallows them after 2035");
   else if (chain_is_pq(&f->chains[pq]))
@@ -635,6 +759,16 @@ static void assess_certificates(const struct pqc_facts *f, struct pqc_report *re
   else
     add(rep, "pq-authentication", PQC_WARN, "Reissue from a CA whose own key and signature are ML-DSA.", SRC_NSA4,
         "The server key is post-quantum (%s), but its chain still relies on classical signatures", f->chains[pq].certs[0].key_name);
+
+  if (mtc >= 0) {
+    const struct pqc_cert *leaf_mtc = &f->chains[mtc].certs[0];
+    add(rep, "merkle-tree-certificate", PQC_INFO, "Keep an X.509 certificate for clients that don't ask for this one, and check that the clients you care about accept it.", SRC_MTC,
+        "The certificate for %s is a Merkle Tree Certificate (%s%s%s). sslscan can't check its proof, so it isn't counted as trusted",
+        f->chains[mtc].label ? f->chains[mtc].label : "clients", leaf_mtc->sig_name, leaf_mtc->mtc_ca[0] ? ", CA " : "", leaf_mtc->mtc_ca);
+  } else if (f->ta_ids[0] != '\0') {
+    add(rep, "merkle-tree-certificate", PQC_INFO, NULL, SRC_TAI,
+        "The server lists trust anchor IDs (%s), so it can pick a certificate by what each client trusts, as Merkle Tree Certificates need, but it sent no Merkle Tree Certificate", f->ta_ids);
+  }
 }
 
 
@@ -1129,6 +1263,7 @@ static const struct {
   {"incomplete", "Some tests got no answer"},
   {"leaf-key", "Server key below the CNSA 1.0 baseline"},
   {"legacy-protocols", "SSLv3 to TLSv1.1 enabled"},
+  {"merkle-tree-certificate", "Merkle Tree Certificate"},
   {"mixed-addresses", "Addresses of one name configured differently"},
   {"nist-unapproved", "Algorithms not approved by NIST"},
   {"nothing-negotiated", "No protocol version negotiated"},

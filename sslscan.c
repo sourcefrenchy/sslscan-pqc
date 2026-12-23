@@ -7802,6 +7802,34 @@ static int pqcHasRevocation(X509 *x) {
   return found;
 }
 
+/* A Merkle Tree Certificate (draft-ietf-plants-merkle-tree-certs-09, section 6.2): its issuer is the CA's trust anchor ID,
+   and its signature value is an inclusion proof with cosignatures.  The proof is hash-based, and a landmark-relative
+   certificate has no signature at all, so a well-formed one counts as a post-quantum signature.  Checking it needs tree
+   heads that only relying parties have, so it is never verified here. */
+static void pqcDescribeMTC(X509 *x, struct pqc_cert *c) {
+  const X509_NAME *issuer = X509_get_issuer_name(x);
+  const ASN1_BIT_STRING *value = NULL;
+  struct pqc_mtc_proof proof;
+
+  c->is_mtc = true;
+  if (X509_NAME_entry_count(issuer) == 1) {
+    X509_NAME_ENTRY *entry = X509_NAME_get_entry(issuer, 0);
+    const ASN1_STRING *id = X509_NAME_ENTRY_get_data(entry);
+    char oid[40];
+    if (OBJ_obj2txt(oid, sizeof(oid), X509_NAME_ENTRY_get_object(entry), 1) > 0 && strcmp(oid, PQC_TRUST_ANCHOR_ID_OID) == 0 &&
+        ASN1_STRING_type(id) == 13 /* RELATIVE-OID */ && ASN1_STRING_length(id) <= 32)
+      pqc_relative_oid_text(ASN1_STRING_get0_data(id), (size_t)ASN1_STRING_length(id), c->mtc_ca, sizeof(c->mtc_ca));
+  }
+  X509_get0_signature(&value, NULL, x);
+  if (value == NULL || !pqc_parse_mtc_proof(ASN1_STRING_get0_data(value), (size_t)ASN1_STRING_length(value), &proof))
+    snprintf(c->sig_name, sizeof(c->sig_name), "MTC proof, malformed");
+  else if (proof.n_signatures == 0)
+    snprintf(c->sig_name, sizeof(c->sig_name), "MTC proof, landmark-relative");
+  else
+    snprintf(c->sig_name, sizeof(c->sig_name), "MTC proof, %d cosignature%s", proof.n_signatures, proof.n_signatures == 1 ? "" : "s");
+  c->sig_is_pq = value != NULL && strcmp(c->sig_name, "MTC proof, malformed") != 0;
+}
+
 static void pqcDescribeCert(X509 *x, struct pqc_cert *c, int is_leaf) {
   char buf[256] = {0};
   EVP_PKEY *key = X509_get0_pubkey(x);
@@ -7864,8 +7892,12 @@ static void pqcDescribeCert(X509 *x, struct pqc_cert *c, int is_leaf) {
     X509_get0_signature(NULL, &alg, x);
     if (alg != NULL)
       X509_ALGOR_get0(&sig_oid, NULL, NULL, alg);
-    if (sig_oid != NULL && OBJ_obj2txt(oid, sizeof(oid), sig_oid, 1) > 0)
-      c->sig_is_pq = pqc_composite_mldsa(oid, c->sig_name, sizeof(c->sig_name)) != 0;
+    if (sig_oid != NULL && OBJ_obj2txt(oid, sizeof(oid), sig_oid, 1) > 0) {
+      if (strcmp(oid, PQC_MTC_PROOF_OID) == 0)
+        pqcDescribeMTC(x, c);
+      else
+        c->sig_is_pq = pqc_composite_mldsa(oid, c->sig_name, sizeof(c->sig_name)) != 0;
+    }
   }
   if (X509_get_signature_info(x, &md_nid, &pk_nid, NULL, NULL) && md_nid != NID_undef) {
     const EVP_MD *md = EVP_get_digestbynid(md_nid);
@@ -7893,7 +7925,53 @@ struct pqc_offer {
   const char *ciphers;      /* TLSv1.2 and earlier; NULL for everything. */
   const char *ciphersuites; /* TLSv1.3; NULL for the defaults. */
   int version;              /* The only version to offer, or 0 for any. */
+  struct pqc_trust_anchors *trust_anchors; /* Send trust_anchors and record the reply; NULL not to. */
 };
+
+/* The trust_anchors extension of draft-ietf-tls-trust-anchor-ids-08, section 5. */
+struct pqc_trust_anchors {
+  const unsigned char *request; /* The TrustAnchorIDs to send, without the list's length. */
+  size_t request_len;
+  unsigned char reply[1024];    /* The list from EncryptedExtensions, with its length. */
+  size_t reply_len;
+  int replied;                  /* The server sent the extension in EncryptedExtensions. */
+  int matched;                  /* ...and as an empty extension in its first CertificateEntry: its chain matches the request. */
+};
+
+static int pqcTrustAnchorsAdd(SSL *ssl, unsigned int type, unsigned int context, const unsigned char **out, size_t *out_len, X509 *x, size_t chain_index, int *alert, void *arg) {
+  const struct pqc_trust_anchors *ta = arg;
+  unsigned char *buf;
+  (void)ssl; (void)type; (void)x; (void)chain_index; (void)alert;
+
+  if (context != SSL_EXT_CLIENT_HELLO || ta->request_len > 0xffff || (buf = malloc(ta->request_len + 2)) == NULL)
+    return 0; /* Not sent. */
+  buf[0] = (unsigned char)(ta->request_len >> 8);
+  buf[1] = (unsigned char)ta->request_len;
+  if (ta->request_len > 0)
+    memcpy(buf + 2, ta->request, ta->request_len);
+  *out = buf;
+  *out_len = ta->request_len + 2;
+  return 1;
+}
+
+static void pqcTrustAnchorsFree(SSL *ssl, unsigned int type, unsigned int context, const unsigned char *out, void *arg) {
+  (void)ssl; (void)type; (void)context; (void)arg;
+  free((void *)out);
+}
+
+/* Only records what the server sent: pqc_parse_trust_anchors() checks it later.  Never aborts the handshake. */
+static int pqcTrustAnchorsParse(SSL *ssl, unsigned int type, unsigned int context, const unsigned char *in, size_t in_len, X509 *x, size_t chain_index, int *alert, void *arg) {
+  struct pqc_trust_anchors *ta = arg;
+  (void)ssl; (void)type; (void)x; (void)alert;
+
+  if (context == SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS && in_len <= sizeof(ta->reply)) {
+    memcpy(ta->reply, in, in_len);
+    ta->reply_len = in_len;
+    ta->replied = true;
+  } else if (context == SSL_EXT_TLS1_3_CERTIFICATE && chain_index == 0 && in_len == 0)
+    ta->matched = true;
+  return 1;
+}
 
 /* Waits briefly for session tickets, and returns true if one allows early data. */
 static int pqcOffersEarlyData(SSL *ssl, int s) {
@@ -8050,6 +8128,11 @@ static enum pqc_reply pqcFetchChainOnce(struct sslCheckOptions *options, const s
       (offer->version && (!SSL_CTX_set_min_proto_version(ctx, offer->version) || !SSL_CTX_set_max_proto_version(ctx, offer->version))))
     goto done;
 
+  if (offer->trust_anchors != NULL &&
+      !SSL_CTX_add_custom_ext(ctx, PQC_EXT_TRUST_ANCHORS, SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS | SSL_EXT_TLS1_3_CERTIFICATE | SSL_EXT_TLS1_3_ONLY,
+                              pqcTrustAnchorsAdd, pqcTrustAnchorsFree, offer->trust_anchors, pqcTrustAnchorsParse, offer->trust_anchors))
+    goto done;
+
   /* The local trust store supplies the root, which servers normally don't send. */
   SSL_CTX_set1_cert_store(ctx, trustStore());
 
@@ -8129,6 +8212,9 @@ static enum pqc_reply pqcFetchChainOnce(struct sslCheckOptions *options, const s
     chain->label = offer->label;
     for (int i = 0; i < sk_X509_num(certs) && i < PQC_MAX_CERTS; i++)
       pqcDescribeCert(sk_X509_value(certs, i), &chain->certs[chain->n_certs++], i == 0);
+    /* OpenSSL can't follow a Merkle Tree Certificate to a CA, and neither can anything without the CA's tree heads. */
+    if (chain->n_certs > 0 && chain->certs[0].is_mtc && !chain->trusted)
+      snprintf(chain->verify_error, sizeof(chain->verify_error), "a Merkle Tree Certificate's proof can't be checked without its CA's tree heads");
     if (chain->n_certs == 0 || !X509_up_ref(leaf))
       goto done;
     leaves[facts->n_chains++] = leaf;
@@ -8747,6 +8833,14 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
     json_add_string(quic, "group", facts->quic_answered ? facts->quic_group : NULL);
   }
 
+  if (facts->ta_ids[0]) {
+    printf("Trust anchor IDs the server lists:\n  %s%s\n", facts->ta_ids, facts->ta_matched ? " (its chain matches them)" : "");
+    printf_xml("   <pqc-trust-anchors ids=\"%s\" matched=\"%d\" />\n", facts->ta_ids, facts->ta_matched);
+    struct json *ta = json_add_object(pqc, "trust_anchors");
+    json_add_string(ta, "ids", facts->ta_ids);
+    json_add_bool(ta, "matched", facts->ta_matched);
+  }
+
   for (int c = 0; c < facts->n_chains; c++) {
     const struct pqc_chain *chain = &facts->chains[c];
     printf("Certificate chain (%s%s%s%s):\n", chain->label, chain->trusted ? "" : "; not trusted by the local store, shown as served",
@@ -8777,6 +8871,8 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
       json_add_string(json_cert, "subject", cert->subject);
       json_add_string(json_cert, "key", cert->key_name);
       json_add_string(json_cert, "signature", cert->sig_name);
+      if (cert->is_mtc)
+        json_add_string(json_cert, "mtc_ca", cert->mtc_ca[0] ? cert->mtc_ca : NULL);
     }
     printf_xml("   </pqc-chain>\n");
   }
@@ -8796,6 +8892,27 @@ static void pqcPrintReport(struct sslCheckOptions *options, const struct pqc_fac
 }
 
 /* Assesses how ready the server is for post-quantum cryptography. */
+/* Asks for the trust anchor IDs the server can serve (draft-ietf-tls-trust-anchor-ids-08, section 5.6), with an empty
+   list, then asks for those, which is how a client gets a Merkle Tree Certificate.  Servers must ignore an extension they
+   don't know, but one that fails over it only loses this test, so a failure is not counted as an unanswered one. */
+static void pqcCheckTrustAnchors(struct sslCheckOptions *options, const char *sigalgs, struct pqc_facts *facts, X509 **leaves) {
+  static struct pqc_trust_anchors ask, again;
+  struct pqc_offer offer = {.label = "clients that send trust anchor IDs", .sigalgs = sigalgs, .version = TLS1_3_VERSION, .trust_anchors = &ask};
+
+  memset(&ask, 0, sizeof(ask));
+  facts->ta_probed = pqcFetchChainOnce(options, &offer, facts, leaves, NULL) == PQC_ACCEPTED;
+  if (!facts->ta_probed || !ask.replied || pqc_parse_trust_anchors(ask.reply, ask.reply_len, facts->ta_ids, sizeof(facts->ta_ids)) <= 0)
+    return;
+
+  memset(&again, 0, sizeof(again));
+  again.request = ask.reply + 2;
+  again.request_len = ask.reply_len - 2;
+  offer.label = "clients that trust the server's trust anchor IDs";
+  offer.trust_anchors = &again;
+  if (pqcFetchChainOnce(options, &offer, facts, leaves, NULL) == PQC_ACCEPTED)
+    facts->ta_matched = again.matched;
+}
+
 int testPQC(struct sslCheckOptions *options) {
   static const uint16_t all_groups[] = {
     GROUP_X25519MLKEM768, GROUP_SECP256R1MLKEM768, GROUP_SECP384R1MLKEM1024, GROUP_MLKEM512, GROUP_MLKEM768, GROUP_MLKEM1024,
@@ -8947,6 +9064,9 @@ int testPQC(struct sslCheckOptions *options) {
     if (i == 0 && browser_answered && (reply == PQC_CLOSED || reply == PQC_SILENT))
       facts->browser_chain_lost = true;
   }
+
+  if (facts->tls13)
+    pqcCheckTrustAnchors(options, offers[0].sigalgs, facts, leaves);
 
   /* CNSA algorithms have to be chosen when a client prefers them, not just be available, so offer them first with others behind them. */
   static const struct pqc_offer cnsa1_tls13 = {

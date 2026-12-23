@@ -58,6 +58,14 @@ def main(d):
 
     write("http_response", 4, b"HTTP/1.1 200 OK\r\nServer: nginx/1.27.4\r\nX-Powered-By: PHP/8.3\r\n\r\n")
 
+    # A Merkle Tree Certificate's MTCProof: subtree [0, 8), one hash, one cosignature by trust anchor ID 32473.1.
+    cosignature = b"\x04\x81\xfd\x59\x01" + struct.pack(">H", 64) + os.urandom(64)
+    write("mtc_proof", 7, struct.pack(">H", 0) + (0).to_bytes(6, "big") + (8).to_bytes(6, "big") + struct.pack(">H", 32) + os.urandom(32)
+          + len(cosignature).to_bytes(3, "big") + cosignature)
+    # trust_anchors from EncryptedExtensions, and one trust anchor ID.
+    write("trust_anchors", 8, struct.pack(">H", 10) + b"\x04\x81\xfd\x59\x01\x04\x81\xfd\x59\x02")
+    write("relative_oid", 9, b"\x81\xfd\x59\x01")
+
 
 if __name__ == "__main__":
     main(sys.argv[1])

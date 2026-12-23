@@ -70,6 +70,8 @@ struct pqc_cert {
   char sig_name[64];
   int sig_hash_bits;      /* Digest used by the issuer's signature, or 0 if n/a. */
   int sig_is_pq;
+  int is_mtc;             /* A Merkle Tree Certificate: signed with id-alg-mtcProof, not by a CA key. */
+  char mtc_ca[48];        /* Its CA's trust anchor ID, such as "32473.1", or empty if unreadable. */
   int self_signed;
   int usage_ok;           /* Key usage, basic constraints and key IDs follow the CNSA certificate profiles. */
   int eku_ok;             /* Has an extended key usage, and not anyExtendedKeyUsage. */
@@ -172,6 +174,9 @@ struct pqc_facts {
   int quic_answered;      /* A QUIC handshake completed. */
   char quic_group[32];    /* The group it used, as OpenSSL names it. */
   struct pqc_address origin; /* What a browser gets from the origin server. */
+  int ta_probed;          /* A TLSv1.3 client that sends trust_anchors (draft-ietf-tls-trust-anchor-ids) connected. */
+  char ta_ids[128];       /* Trust anchor IDs the server listed in EncryptedExtensions, separated by spaces; empty if none. */
+  int ta_matched;         /* The server said its chain matches the IDs that the client sent back. */
   const struct pqc_policy *policy; /* NULL for the default. */
   time_t now;
 };
@@ -318,6 +323,19 @@ const struct pqc_group *pqc_group_lookup(uint16_t id);
 const char *pqc_group_name(uint16_t id);
 const struct pqc_group *pqc_group_by_name(const char *name);
 int pqc_composite_mldsa(const char *oid, char *name, size_t len);
+
+/* Merkle Tree Certificates (draft-ietf-plants-merkle-tree-certs) and trust anchor IDs (draft-ietf-tls-trust-anchor-ids). */
+#define PQC_MTC_PROOF_OID "1.3.6.1.5.5.7.6.67"
+#define PQC_TRUST_ANCHOR_ID_OID "1.3.6.1.5.5.7.25.3"
+#define PQC_EXT_TRUST_ANCHORS 0xca34
+struct pqc_mtc_proof {
+  uint64_t start, end;    /* The subtree that the proof is relative to. */
+  size_t proof_len;       /* Bytes of inclusion proof. */
+  int n_signatures;       /* Cosignatures; 0 for a landmark-relative certificate. */
+};
+int pqc_relative_oid_text(const unsigned char *p, size_t len, char *out, size_t out_len);
+int pqc_parse_mtc_proof(const unsigned char *p, size_t len, struct pqc_mtc_proof *out);
+int pqc_parse_trust_anchors(const unsigned char *p, size_t len, char *out, size_t out_len);
 int pqc_group_is_standard_pq(uint16_t id);
 int pqc_parse_server_hello(const unsigned char *record, size_t len, struct pqc_server_hello *out);
 void pqc_parse_http_headers(const char *response, struct pqc_software *out);

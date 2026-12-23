@@ -11,7 +11,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     return 0;
   const uint8_t *p = data + 1;
   size_t n = size - 1;
-  switch (data[0] % 7) {
+  switch (data[0] % 10) {
     case 0: { struct pqc_server_hello sh; pqc_parse_server_hello(p, n, &sh); break; }
     case 1: { static struct pqc_ssh ssh; memset(&ssh, 0, sizeof(ssh)); if (pqc_ssh_parse_kexinit(p, n, &ssh)) { struct pqc_report r; pqc_ssh_assess(&ssh, &r); } break; }
     case 2: { struct pqc_ssh_kex_reply r; pqc_ssh_parse_kex_reply(p, n, &r); break; }
@@ -27,6 +27,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
       break;
     }
     case 6: { const unsigned char *body; size_t len; if (n >= 2) pqc_ike_inner_payload(p + 2, n - 2, p[0], p[1], &body, &len); break; }
+    case 7: { struct pqc_mtc_proof m; pqc_parse_mtc_proof(p, n, &m); break; }
+    case 8: { char out[128]; pqc_parse_trust_anchors(p, n, out, sizeof(out)); break; }
+    case 9: { char out[48]; pqc_relative_oid_text(p, n, out, sizeof(out)); break; }
   }
   return 0;
 }

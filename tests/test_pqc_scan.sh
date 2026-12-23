@@ -252,6 +252,56 @@ expect '<pqc-chain client="browsers" trusted="1">'
 scan "client certificate required, RSA key exchange" "$DIR/rsa-root.crt" $(chain rsa) -Verify 1 -tls1_2 -cipher AES256-GCM-SHA384
 refuse '<pqc-chain'
 
+# The endpoints of a published ground-truth dataset for ML-KEM reporting (arXiv:2612.05462, nginx's group lists), with
+# its answers: hybrid supported, pure ML-KEM-768 supported, TLSv1.2 and TLSv1.3 handshakes, and what a browser gets.
+# lab <name> <hybrid yes|no> <pure yes|no> <TLSv1.2 0|1> <TLSv1.3 0|1> <browser group> <s_server args...>
+lab() {
+  local name=$1 hybrid=$2 pure=$3 tls12=$4 tls13=$5 browser=$6; shift 6
+  scan "lab $name" "$DIR/p384-root.crt" $(chain p384) -no_ticket "$@"
+  expect "<protocol type=\"tls\" version=\"1.2\" enabled=\"$tls12\"" "<protocol type=\"tls\" version=\"1.3\" enabled=\"$tls13\"" "browser-group=\"$browser\""
+  if [ "$hybrid" = yes ]; then expect 'name="X25519MLKEM768"'; else refuse 'name="X25519MLKEM768"'; fi
+  if [ "$pure" = yes ]; then expect 'name="MLKEM768" kind="pure"'; else refuse 'name="MLKEM768"'; fi
+}
+lab KX-01 no no 1 1 x25519 -groups X25519:P-256
+lab KX-02 yes no 1 1 X25519MLKEM768 -groups X25519MLKEM768:X25519:P-256
+lab KX-02-t13 yes no 0 1 X25519MLKEM768 -tls1_3 -groups X25519MLKEM768:X25519:P-256
+lab KX-03 yes no 1 1 x25519 -groups X25519/X25519MLKEM768:P-256
+lab KX-03a yes no 1 1 X25519MLKEM768 -groups X25519:X25519MLKEM768:P-256
+lab KX-04 yes no 0 1 X25519MLKEM768 -groups X25519MLKEM768
+lab KX-05 no yes 1 1 x25519 -groups MLKEM768:X25519:P-256
+lab PV-01 no no 1 0 none -tls1_2 -groups X25519:P-256 -cipher ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384
+lab RT-01 yes no 0 1 X25519MLKEM768 -tls1_3 -groups X25519MLKEM768/X25519:P-256
+lab RT-02 yes no 0 1 secp256r1 -tls1_3 -groups P-256/X25519MLKEM768:X25519
+expect 'id="pq-key-exchange" severity="fail"'
+lab RT-03 yes no 0 1 X25519MLKEM768 -tls1_3
+
+# Merkle Tree Certificates: the structure of draft-ietf-plants-merkle-tree-certs-09, with a made-up proof.
+$OPENSSL genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 -out "$DIR/mtc.key" 2>/dev/null &&
+  $OPENSSL pkey -in "$DIR/mtc.key" -pubout -outform DER -out "$DIR/mtc.spki" &&
+  python3 tests/make_mtc.py "$DIR/mtc.spki" localhost "$DIR/mtc.crt" || { echo "could not create the Merkle Tree Certificate"; exit 1; }
+
+scan "Merkle Tree Certificate for everyone" "$DIR/p384-root.crt" -cert "$DIR/mtc.crt" -key "$DIR/mtc.key" -cipher DEFAULT@SECLEVEL=0
+expect 'signature="MTC proof, 1 cosignature"' 'id="merkle-tree-certificate" severity="info"' '(MTC proof, 1 cosignature, CA 32473.1)' \
+  'id="p256-ca" severity="pass"' "verify-error=\"a Merkle Tree Certificate's proof can"
+refuse 'Serve the full intermediate chain' 'id="chain-invalid"' '<pqc-trust-anchors'
+
+if [ -x tests/ta_server ]; then
+  # A server that lists its trust anchor ID, and serves the Merkle Tree Certificate only to clients that ask for it.
+  NAME="trust anchor IDs"
+  PORT=$((PORT + 1))
+  cat "$DIR/p384.crt" "$DIR/p384-int.crt" > "$DIR/p384-full.crt"
+  tests/ta_server "$PORT" "$DIR/p384-full.crt" "$DIR/p384.key" "$DIR/mtc.crt" "$DIR/mtc.key" 81fd5901 2>"$DIR/server.log" &
+  SERVER=$!
+  for _ in $(seq 50); do $OPENSSL s_client -connect "localhost:$PORT" </dev/null 2>&1 | grep -q '^CONNECTED' && break; sleep 0.1; done
+  run "$DIR/p384-root.crt" --sni-name=localhost "localhost:$PORT"
+  kill "$SERVER" 2>/dev/null; wait "$SERVER" 2>/dev/null; SERVER=
+  expect '<pqc-trust-anchors ids="32473.1" matched="1" />' "client=\"clients that trust the server's trust anchor IDs\"" \
+    'signature="MTC proof, 1 cosignature"' 'id="merkle-tree-certificate" severity="info"' '<pqc-chain client="browsers" trusted="1">'
+  refuse 'id="incomplete"'
+else
+  echo "test_pqc_scan: no tests/ta_server, skipping the trust anchor ID test"
+fi
+
 # Post-quantum works here, but the server cuts the scanner off before it can tell.
 scan_faulty "connection limit" "limit 8" $(chain p384)
 expect 'verdict="inconclusive"' 'id="incomplete" severity="warn"' 'id="ncsc-pq-tls13" met="unknown"'
