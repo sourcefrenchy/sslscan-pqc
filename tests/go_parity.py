@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Runs the black-box tests against the C scanner and the Go port, and writes the parity table (docs/go-parity.md).
+
+  python3 tests/go_parity.py --c ./sslscan --go ./sslscan-go [--out docs/go-parity.md] [--gate M2]
+
+Each test file runs once per binary, with SSLSCAN set to it (tests/smoke_release.py gets the binary as its argument).
+The tests are never changed: the shell script's cases are the values its NAME takes while it runs, recorded by a DEBUG
+trap set before the script is sourced, and a case fails if the script prints "FAILED <name>"; the Python tests are
+loaded with unittest and each test method is a case.  A skipped case, or one that did not run, counts as failing.
+
+Only local servers are used, as the tests themselves do.  The exit code is 0 however many cases fail, unless --gate is
+given: then it is 1 if any case that tests/go_parity_gates.json lists for that milestone fails for the Go binary ("*"
+in a milestone's list stands for every case).
+"""
+import argparse
+import datetime
+import importlib.util
+import json
+import os
+import platform
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+GATES = ROOT / "tests" / "go_parity_gates.json"
+DEFAULT_FILES = ["tests/test_pqc_scan.sh", "tests/test_json_scan.py", "tests/test_fleet.py", "tests/test_parallel.py",
+                 "tests/test_fixes_config.py", "tests/smoke_release.py"]
+PASS, FAIL, SKIP, NOT_RUN = "pass", "FAIL", "skipped", "not run"
+NOTES_BEGIN, NOTES_END = "<!-- notes: kept when the table is generated again -->", "<!-- end of notes -->"
+DEFAULT_NOTES = """## Accepted differences
+
+None yet.  Each one the lead accepts is listed here with its reason.
+
+## Dependencies outside the allowed list
+
+None.
+"""
+
+
+class Run:
+    """The cases of one test file for one binary, in the order they ran."""
+
+    def __init__(self):
+        self.cases = {}  # name -> (status, detail)
+
+    def add(self, name, status, detail=""):
+        old = self.cases.get(name)
+        # A name that occurs more than once (a loop, say) fails if any of its runs fails.
+        if old is None or old[0] == PASS:
+            self.cases[name] = (status, detail)
+
+
+def run_shell(path, env, timeout, logs):
+    """tests/test_pqc_scan.sh: its cases are the names it gives NAME, its failures the lines starting with FAILED."""
+    result = Run()
+    with tempfile.TemporaryDirectory(prefix="go-parity-") as tmp:
+        names = Path(tmp) / "names"
+        names.touch()
+        trap = ('if [ "${NAME-}" != "$__goparity_last" ]; then __goparity_last=${NAME-}; '
+                'printf "%s\\n" "$__goparity_last" >> "$GOPARITY_NAMES"; fi')
+        command = [env.get("GOPARITY_BASH", "bash"), "-c", f"set -T; __goparity_last=; trap '{trap}' DEBUG; . \"$0\"", str(path)]
+        out, status = execute(command, dict(env, GOPARITY_NAMES=str(names)), timeout, logs)
+        order = [n for n in dict.fromkeys(names.read_text(errors="replace").splitlines()) if n]
+    for name in order:
+        result.add(name, PASS)
+    by_length = sorted(order, key=len, reverse=True)
+    failed = False
+    for line in out.splitlines():
+        if line.startswith("FAILED "):
+            failed = True
+            rest = line[len("FAILED "):]
+            name = next((n for n in by_length if rest == n or rest.startswith(n + ":") or rest.startswith(n + " ")), None)
+            result.add(name or rest.split(":")[0].strip(), FAIL, rest)
+        elif re.match(r"^\S+: .*\bskipping\b", line) or re.match(r"^note: .*\bnot tested\b", line):
+            result.add(line, SKIP)
+    finish(result, status, failed, timeout)
+    return result
+
+
+def run_smoke(path, env, binary, timeout, logs):
+    """tests/smoke_release.py prints "ok" or "FAILED" before each check, and stops at the first that fails."""
+    result = Run()
+    openssl = env.get("OPENSSL") or shutil.which("openssl", path=env.get("PATH")) or "openssl"
+    version = version_of(binary)
+    command = [sys.executable, str(path), "--openssl", openssl, "--version", version, str(binary)]
+    out, status = execute(command, env, timeout, logs)
+    failed = False
+    for line in out.splitlines():
+        if m := re.match(r"^(ok|FAILED) +(.*)$", line):
+            failed |= m.group(1) == "FAILED"
+            # The binary's own version is in a check's name; the same check must have the same name for both binaries.
+            result.add(m.group(2).replace(version, "<version>"), PASS if m.group(1) == "ok" else FAIL)
+    finish(result, status, failed, timeout)
+    return result
+
+
+def run_unittest(path, env, timeout, logs):
+    """A Python test file, in a process of its own so that it reads SSLSCAN when it is imported."""
+    result = Run()
+    with tempfile.TemporaryDirectory(prefix="go-parity-") as tmp:
+        report = Path(tmp) / "report.json"
+        command = [sys.executable, str(Path(__file__).resolve()), "--unittest", str(path), "--report", str(report)]
+        _, status = execute(command, env, timeout, logs)
+        cases = json.loads(report.read_text()) if report.exists() else []
+    for name, status_, detail in cases:
+        result.add(name, status_, detail)
+    finish(result, status, any(s != PASS for _, s, _ in cases), timeout)
+    return result
+
+
+def finish(result, status, failed, timeout):
+    if status == "timeout":
+        result.add(f"(the file did not finish within {timeout} s)", FAIL)
+    elif status != 0 and not failed:
+        result.add(f"(exit status {status})", FAIL)
+    elif not result.cases:
+        result.add("(no case ran)", FAIL)
+
+
+def execute(command, env, timeout, logs):
+    """Runs a test file from the top directory, as make check does; returns its standard output and exit status."""
+    try:
+        done = subprocess.run(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              timeout=timeout, start_new_session=True)
+        out, status = done.stdout, done.returncode
+    except subprocess.TimeoutExpired as e:
+        out, status = e.stdout or b"", "timeout"
+    text = out.decode("utf-8", errors="replace")
+    if logs:
+        with open(logs, "a", encoding="utf-8") as f:
+            f.write(f"$ {' '.join(map(str, command))}\n{text}\n[exit status {status}]\n\n")
+    return text, status
+
+
+def version_of(binary):
+    try:
+        done = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=30)
+        return (done.stdout.split() or ["unknown"])[0]
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
+def unittest_main(path, report):
+    """Runs one unittest file and writes [name, status, detail] for each of its tests, including those that never ran."""
+    sys.dont_write_bytecode = True  # No __pycache__ in tests/.
+    sys.path.insert(0, str(Path(path).resolve().parent))
+    spec = importlib.util.spec_from_file_location(Path(path).stem, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    cases = {}
+
+    def name(test):
+        return test.id().removeprefix(spec.name + ".")
+
+    try:
+        spec.loader.exec_module(module)
+        suite = unittest.defaultTestLoader.loadTestsFromModule(module)
+    except Exception as e:  # noqa: BLE001 - an import error is a result too
+        Path(report).write_text(json.dumps([["(import)", FAIL, repr(e)]]))
+        return 1
+
+    def walk(s):
+        for t in s:
+            if isinstance(t, unittest.TestSuite):
+                yield from walk(t)
+            else:
+                yield t
+
+    for test in walk(suite):
+        cases[name(test)] = [name(test), NOT_RUN, ""]
+    setup_problems = []
+
+    class Result(unittest.TextTestResult):
+        def record(self, test, status, detail=""):
+            if isinstance(test, unittest.case._SubTest):
+                test = test.test_case
+            if name(test) in cases:
+                if cases[name(test)][1] in (NOT_RUN, PASS):
+                    cases[name(test)][1:] = [status, detail]
+            else:  # setUpClass or setUpModule
+                setup_problems.append((test.id(), status, detail))
+
+        def addSuccess(self, test):
+            super().addSuccess(test)
+            self.record(test, PASS)
+
+        def addFailure(self, test, err):
+            super().addFailure(test, err)
+            self.record(test, FAIL, self._exc_info_to_string(err, test)[-2000:])
+
+        def addError(self, test, err):
+            super().addError(test, err)
+            self.record(test, FAIL, self._exc_info_to_string(err, test)[-2000:])
+
+        def addSkip(self, test, reason):
+            super().addSkip(test, reason)
+            self.record(test, SKIP, reason)
+
+        def addExpectedFailure(self, test, err):
+            super().addExpectedFailure(test, err)
+            self.record(test, PASS)
+
+        def addUnexpectedSuccess(self, test):
+            super().addUnexpectedSuccess(test)
+            self.record(test, FAIL, "unexpected success")
+
+        def addSubTest(self, test, subtest, err):
+            super().addSubTest(test, subtest, err)
+            if err is not None:
+                self.record(subtest, FAIL, self._exc_info_to_string(err, test)[-2000:])
+
+    runner = unittest.TextTestRunner(verbosity=2, resultclass=Result, stream=sys.stdout)
+    runner.run(suite)
+    for case in cases.values():
+        if case[1] == NOT_RUN and setup_problems:
+            # The setup of its class or module failed or skipped; the setup's id names the class, if any.
+            mine = [p for p in setup_problems if "." + case[0].split(".")[0] + ")" in p[0] or "Module" in p[0]] or setup_problems
+            case[1:] = [SKIP if all(p[1] == SKIP for p in mine) else FAIL, mine[0][0] + ": " + mine[0][2]]
+    Path(report).write_text(json.dumps(list(cases.values())))
+    return 0
+
+
+def run_file(path, binary, timeout, logs):
+    env = dict(os.environ, SSLSCAN=str(binary))
+    if path.suffix == ".sh":
+        return run_shell(path, env, timeout, logs)
+    if path.name == "smoke_release.py":
+        return run_smoke(path, env, binary, timeout, logs)
+    return run_unittest(path, env, timeout, logs)
+
+
+def table(files, runs, binaries, notes):
+    lines = ["# Go port parity", "",
+             "Generated by `tests/go_parity.py`; do not edit the table by hand (the notes at the end are kept).", "",
+             f"- Generated: {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+             f"- Commit: `{git('rev-parse', '--short', 'HEAD')}`"]
+    for label, binary in binaries.items():
+        lines.append(f"- {label}: `{binary.relative_to(ROOT) if binary.is_relative_to(ROOT) else binary}`, version `{version_of(binary)}`"
+                     if binary else f"- {label}: not run")
+    lines += [f"- {what}: {text}" for what, text in environment()]
+    lines += ["", "A skipped case, or one that did not run, counts as failing.", "", "## Summary", "",
+              "| Test file | Cases | C passing | Go passing |", "|---|---|---|---|"]
+    totals = [0, 0, 0]
+    count = lambda label, n: n if runs.get(label) else "n/a"
+    for f in files:
+        names = case_names(runs, f)
+        passing = [sum(runs[label][f].cases.get(n, (NOT_RUN,))[0] == PASS for n in names) if runs.get(label) else 0 for label in ("C", "Go")]
+        lines.append(f"| `{f}` | {len(names)} | {count('C', passing[0])} | {count('Go', passing[1])} |")
+        totals = [totals[0] + len(names), totals[1] + passing[0], totals[2] + passing[1]]
+    lines += [f"| **all** | {totals[0]} | {count('C', totals[1])} | {count('Go', totals[2])} |", "", "## Cases", "",
+              "| Test file | Case | C | Go |", "|---|---|---|---|"]
+    for f in files:
+        for n in case_names(runs, f):
+            cells = [runs[label][f].cases.get(n, (NOT_RUN,))[0] if runs.get(label) else "n/a" for label in ("C", "Go")]
+            lines.append(f"| `{Path(f).name}` | {cell(n)} | {cells[0]} | {cells[1]} |")
+    lines += ["", NOTES_BEGIN, notes.strip(), NOTES_END, ""]
+    return "\n".join(lines)
+
+
+def environment():
+    """What the tests ran with, since a missing or old tool makes the tests skip or fail cases for both binaries."""
+    def first_line(*command):
+        try:
+            done = subprocess.run(command, capture_output=True, text=True, timeout=30)
+            return (done.stdout or done.stderr).strip().splitlines()[0]
+        except (OSError, subprocess.SubprocessError, IndexError):
+            return "not found"
+    probe = "import cryptography; print(cryptography.__version__)"
+    return [("System", f"{platform.system()} {platform.release()} {platform.machine()}"),
+            ("bash", first_line(os.environ.get("GOPARITY_BASH", "bash"), "-c", 'echo "$BASH_VERSION"')),
+            ("OpenSSL for the test servers", first_line(os.environ.get("OPENSSL", "openssl"), "version")),
+            ("Python", f"{platform.python_version()}, cryptography {first_line(sys.executable, '-c', probe)}")]
+
+
+def case_names(runs, f):
+    names = {}
+    for label in ("C", "Go"):
+        if runs.get(label):
+            names.update(dict.fromkeys(runs[label][f].cases))
+    return list(names)
+
+
+def cell(text):
+    text = text.replace("|", "\\|").replace("`", "'").replace("\n", " ")
+    return text.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def git(*args):
+    done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    return done.stdout.strip() or "unknown"
+
+
+def kept_notes(out):
+    if out.exists():
+        text = out.read_text(encoding="utf-8")
+        if NOTES_BEGIN in text and NOTES_END in text:
+            return text.split(NOTES_BEGIN, 1)[1].split(NOTES_END, 1)[0]
+    return DEFAULT_NOTES
+
+
+def gate(milestone, files, go_runs):
+    gates = json.loads(GATES.read_text())
+    if milestone not in gates:
+        sys.exit(f"go_parity: no milestone {milestone} in {GATES.relative_to(ROOT)}")
+    wanted = gates[milestone]
+    failing = []
+    for f in files:
+        key = Path(f).name
+        for n, (status, _) in go_runs[f].cases.items():
+            if status != PASS and ("*" in wanted or f"{key}::{n}" in wanted):
+                failing.append(f"{key}::{n} ({status})")
+        for w in wanted:
+            if w.startswith(key + "::") and w.split("::", 1)[1] not in go_runs[f].cases:
+                failing.append(f"{w} (not run)")
+    for w in wanted:
+        if w != "*" and w.split("::", 1)[0] not in {Path(f).name for f in files}:
+            failing.append(f"{w} (its file was not run)")
+    for line in failing:
+        print(f"gate {milestone}: FAILED {line}")
+    print(f"gate {milestone}: {'failed' if failing else 'passed'} ({len(wanted)} entries)")
+    return 1 if failing else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--c", type=Path, help="the C binary")
+    parser.add_argument("--go", type=Path, help="the Go binary")
+    parser.add_argument("--out", type=Path, help="where to write the table (Markdown); by default it is printed")
+    parser.add_argument("--gate", metavar="MILESTONE", help="exit 1 if a case listed for MILESTONE in tests/go_parity_gates.json fails for Go")
+    parser.add_argument("--files", nargs="+", default=DEFAULT_FILES, help="test files to run (default: all black-box tests)")
+    parser.add_argument("--timeout", type=int, default=3600, help="seconds each test file may take (default 3600)")
+    parser.add_argument("--logs", type=Path, help="append the output of every test run to this file")
+    parser.add_argument("--bash", default=os.environ.get("GOPARITY_BASH", "bash"), help="the bash that runs the shell tests (default: bash)")
+    parser.add_argument("--unittest", help=argparse.SUPPRESS)
+    parser.add_argument("--report", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.unittest:
+        return unittest_main(args.unittest, args.report)
+    if not args.c and not args.go:
+        parser.error("give --c, --go, or both")
+    if args.gate and not args.go:
+        parser.error("--gate needs --go")
+    binaries = {"C": args.c and args.c.resolve(), "Go": args.go and args.go.resolve()}
+    for label, binary in binaries.items():
+        if binary and not os.access(binary, os.X_OK):
+            parser.error(f"{label} binary {binary} is not an executable file")
+    os.environ["GOPARITY_BASH"] = args.bash
+    bash = subprocess.run([args.bash, "-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], capture_output=True, text=True).stdout.split()
+    if [int(n) for n in bash or [0, 0]] < [4, 4]:
+        print(f"go_parity: warning: {args.bash} is older than bash 4.4; tests/test_pqc_scan.sh needs a newer one "
+              "(with set -u, an empty array stops it), so many of its cases will fail for both binaries", file=sys.stderr)
+    if args.logs:
+        args.logs.write_text("")
+    runs = {}
+    for label, binary in binaries.items():
+        if not binary:
+            continue
+        runs[label] = {}
+        for f in args.files:
+            print(f"go_parity: {label}: {f}", file=sys.stderr, flush=True)
+            r = runs[label][f] = run_file(ROOT / f, binary, args.timeout, args.logs)
+            passing = sum(s == PASS for s, _ in r.cases.values())
+            print(f"go_parity: {label}: {f}: {passing} of {len(r.cases)} passing", file=sys.stderr, flush=True)
+    text = table(args.files, runs, binaries, kept_notes(args.out) if args.out else DEFAULT_NOTES)
+    if args.out:
+        args.out.write_text(text, encoding="utf-8")
+    else:
+        print(text)
+    return gate(args.gate, args.files, runs["Go"]) if args.gate else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,120 @@
+name: go
+
+on: push
+
+# Only the newest commit of a branch matters.
+concurrency:
+  group: go-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The Go port on each operating system it is released for; each runner also cross-compiles all three.
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+          cache: false
+      - name: go vet
+        run: |
+          go vet ./...
+          go vet -tags goport ./...
+      - name: go test
+        run: go test ./...
+      - name: go test -tags goport
+        run: go test -tags goport ./...
+      - name: cross-compile windows/amd64, darwin/arm64 and linux/amd64
+        run: |
+          for target in windows/amd64 darwin/arm64 linux/amd64; do
+            echo "$target"
+            GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o "dist/sslscan-${target%/*}-${target#*/}" ./cmd/sslscan
+            GOOS=${target%/*} GOARCH=${target#*/} go build -tags goport -trimpath -o "dist/sslscan-goport-${target%/*}-${target#*/}" ./cmd/sslscan
+          done
+          ls -l dist
+      - name: staticcheck and govulncheck
+        if: runner.os == 'Linux'
+        run: |
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags goport ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  # The black-box tests against the C release build and the Go port; reports, doesn't gate (see docs/go-parity.md).
+  parity:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          check-latest: true
+          cache: false
+      - name: servers and tools the tests use
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq openssh-server libxml2-utils nginx haproxy apache2
+          # The --ike-prove and SSH tests need ML-KEM and ML-DSA in Python's cryptography; Ubuntu's package is too old.
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q 'cryptography==51.0.1'
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: OpenSSL command line tool for the test servers (the release's OpenSSL version)
+        run: |
+          set -- $(make -s -f deps.mk -f - print <<'EOF'
+          print: ; @echo $(OPENSSL_URL) $(OPENSSL_SHA256)
+          EOF
+          )
+          ./tools/fetch_dep.sh "$1" "$2" "$RUNNER_TEMP/openssl-src"
+          cd "$RUNNER_TEMP/openssl-src"
+          ./Configure --prefix=/opt/openssl-tool --libdir=lib shared enable-weak-ssl-ciphers no-tests '-Wl,-rpath,/opt/openssl-tool/lib'
+          make -j "$(nproc --all)"
+          sudo make install_sw install_ssldirs
+          /opt/openssl-tool/bin/openssl version
+      - name: C reference build (static, as released) and the test helpers
+        run: |
+          make static
+          ./sslscan --version
+          OPENSSL_FLAGS="-I./openssl/include -I./openssl -L./openssl"
+          OPENSSL_LIBS="-lssl -lcrypto -lz -lpthread -ldl"
+          SRCS=$(make -s -f - print <<'EOF'
+          include Makefile
+          print: ; @echo $(SRCS)
+          EOF
+          )
+          cc -std=gnu11 -o tests/ta_server $OPENSSL_FLAGS tests/ta_server.c $OPENSSL_LIBS
+          cc -std=gnu11 -o tests/quic_server $OPENSSL_FLAGS tests/quic_server.c $OPENSSL_LIBS
+          cc -std=gnu11 -o tests/sslscan_short $OPENSSL_FLAGS '-DVERSION="short"' -DCONNECTION_SECONDS=2 -DHOST_SECONDS=20 $SRCS $OPENSSL_LIBS
+          cc -std=gnu11 -o tests/test_fixes fixes.c json.c pqc.c tests/test_fixes.c
+      - name: Go port
+        run: make go
+      - name: parity table
+        env:
+          OPENSSL: /opt/openssl-tool/bin/openssl
+        run: python3 tests/go_parity.py --c ./sslscan --go ./sslscan-go --out docs/go-parity.md --logs go-parity.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: go-parity
+          path: |
+            docs/go-parity.md
+            go-parity.log
+          if-no-files-found: warn
