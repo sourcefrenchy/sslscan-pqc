@@ -3,13 +3,19 @@
 
   python3 tests/go_parity.py --c ./sslscan --go ./sslscan-go [--out docs/go-parity.md] [--gate M2]
 
-Each test file runs once per binary, with SSLSCAN set to it (tests/smoke_release.py gets the binary as its argument).
+Each test file runs once per binary, with SSLSCAN set to it (tests/smoke_release.py gets the binary as its argument;
+for the Go binary, tests/smoke_release_go.py runs instead: the same checks, but the second line of --version must name
+the Go release, not OpenSSL, and both are the row "built with <library>").
 The tests are never changed: the shell script's cases are the values its NAME takes while it runs, recorded by a DEBUG
 trap set before the script is sourced, and a case fails if the script prints "FAILED <name>"; the Python tests are
 loaded with unittest and each test method is a case.  A skipped case, or one that did not run, counts as failing.
 
 Cases that never run the binary under test (NOT_TESTING_GO) are shown as "C only" for Go and count as failing.
 The shell tests need bash 4.4 or later (--bash); an older one is refused unless --allow-old-bash is given.
+bash, openssl ($OPENSSL) and the servers the tests start are taken from PATH, and the table records which ones ran.
+On a Mac, use MacPorts' tools, never Homebrew's:
+
+  PATH=/opt/local/bin:$PATH OPENSSL=/opt/local/bin/openssl python3 tests/go_parity.py ...
 
 Only local servers are used, as the tests themselves do.  The exit code is 0 however many cases fail, unless --gate is
 given: then it is 1 if any case that tests/go_parity_gates.json lists for that milestone fails for the Go binary ("*"
@@ -42,6 +48,8 @@ NOT_TESTING_GO = {
     "tests/test_fleet.py": {"FleetTest.test_server_that_never_finishes": "runs tests/sslscan_short, a C build with short deadlines"},
     "tests/smoke_release.py": {"openssl req": "only runs the openssl tool, to make the test certificates"},
 }
+# smoke_release.py checks "built with OpenSSL <pinned>", smoke_release_go.py "built with Go go<toolchain> or later".
+LIBRARY_ROW, LIBRARY_CHECK = "built with <library>", re.compile(r"^built with (OpenSSL \S+|Go go\S+ or later)$")
 NOTES_BEGIN, NOTES_END = "<!-- notes: kept when the table is generated again -->", "<!-- end of notes -->"
 DEFAULT_NOTES = """## Accepted differences
 
@@ -98,29 +106,31 @@ def smoke_checks(path):
     the first that fails, so the ones after it are listed as not run, and both binaries have the same rows."""
     text = path.read_text(encoding="utf-8")
     group = re.search(r'^GROUP = "([^"]+)"', text, re.M).group(1)
-    pinned = re.search(r"^OPENSSL_VERSION *= *(\S+)", (ROOT / "deps.mk").read_text(), re.M).group(1)
     scan = lambda what: [f"{what}: exit status 0", f"{what}: version in the JSON", f"{what}: {group} proven"]
     parallel = "" if os.name == "nt" else "--parallel=3"
     missing = [] if os.name == "nt" else ["says that SSL_CERT_FILE has no CA certificates"]
-    return (["openssl req", "--version is <version>", f"built with OpenSSL {pinned}", "--help"]
+    return (["openssl req", "--version is <version>", LIBRARY_ROW, "--help"]
             + scan("system's CA certificates") + ["finds the system's CA certificates", "does not trust an unknown CA"]
             + scan("--targets") + [f"summary of 3 hosts {parallel}", "--html and --baseline"]
             + scan("SSL_CERT_FILE") + ["SSL_CERT_FILE is used, and OPENSSL_CONF is not"]
             + scan("missing SSL_CERT_FILE") + missing + scan("IPv6"))
 
 
-def run_smoke(path, env, version, timeout, logs):
+def run_smoke(path, env, version, timeout, logs, go):
     """tests/smoke_release.py prints "ok" or "FAILED" before each check, and stops at the first that fails.  It is
-    given the version the binary must print, not the one it prints, so that the version checks can fail."""
+    given the version the binary must print, not the one it prints, so that the version checks can fail.  For the Go
+    binary, tests/smoke_release_go.py runs instead."""
     result = Run()
     openssl = env.get("OPENSSL") or shutil.which("openssl", path=env.get("PATH")) or "openssl"
-    command = [sys.executable, str(path), "--openssl", openssl, "--version", version, env["SSLSCAN"]]
+    script = path.with_name("smoke_release_go.py") if go else path
+    command = [sys.executable, str(script), "--openssl", openssl, "--version", version, env["SSLSCAN"]]
     out, status = execute(command, env, timeout, logs)
     seen = Run()
     for line in out.splitlines():
         if m := re.match(r"^(ok|FAILED) +(.*)$", line):
             # The version is in a check's name; the same check must have the same name for both binaries.
-            seen.add(m.group(2).replace(version, "<version>"), PASS if m.group(1) == "ok" else FAIL)
+            name = LIBRARY_CHECK.sub(LIBRARY_ROW, m.group(2).replace(version, "<version>"))
+            seen.add(name, PASS if m.group(1) == "ok" else FAIL)
     for name in smoke_checks(path):
         result.add(name, *seen.cases.get(name, (NOT_RUN, "")))
     for name, (status_, detail) in seen.cases.items():
@@ -278,12 +288,12 @@ def unittest_main(path, report):
     return 0
 
 
-def run_file(path, binary, version, timeout, logs):
+def run_file(path, binary, version, timeout, logs, go):
     env = dict(os.environ, SSLSCAN=str(binary))
     if path.suffix == ".sh":
         return run_shell(path, env, timeout, logs)
     if path.name == "smoke_release.py":
-        return run_smoke(path, env, version, timeout, logs)
+        return run_smoke(path, env, version, timeout, logs, go)
     return run_unittest(path, env, timeout, logs)
 
 
@@ -339,10 +349,25 @@ def environment():
         except (OSError, subprocess.SubprocessError, IndexError):
             return "not found"
     probe = "import cryptography; print(cryptography.__version__)"
+    echo_version = 'echo "$BASH_VERSION"'
+    bash, openssl = tool(os.environ.get("GOPARITY_BASH", "bash")), tool(os.environ.get("OPENSSL", "openssl"))
     return [("System", f"{platform.system()} {platform.release()} {platform.machine()}"),
-            ("bash", first_line(os.environ.get("GOPARITY_BASH", "bash"), "-c", 'echo "$BASH_VERSION"')),
-            ("OpenSSL for the test servers", first_line(os.environ.get("OPENSSL", "openssl"), "version")),
-            ("Python", f"{platform.python_version()}, cryptography {first_line(sys.executable, '-c', probe)}")]
+            ("bash", f"{first_line(bash, '-c', echo_version)} (`{bash}`)"),
+            ("OpenSSL for the test servers", f"{first_line(openssl, 'version')} (`{openssl}`)"),
+            ("Python", f"{platform.python_version()}, cryptography {first_line(sys.executable, '-c', probe)} (`{sys.executable}`)"),
+            ("Servers", ", ".join(f"{name} `{tool(name, missing='not found')}`" for name in SERVERS))]
+
+
+# Servers that some cases start, and skip without.
+SERVERS = ["nginx", "haproxy", "apache2", "httpd", "sshd"]
+
+
+def tool(name, missing=None):
+    """The full path of a program, as PATH finds it; a warning if it is Homebrew's, which this project doesn't use."""
+    found = shutil.which(name) or shutil.which(name, path="/usr/sbin:/sbin")
+    if found and "/opt/homebrew/" in found:
+        print(f"go_parity: warning: {found} is Homebrew's; put /opt/local/bin first in PATH", file=sys.stderr)
+    return found or (name if missing is None else missing)
 
 
 def case_names(runs, f):
@@ -439,7 +464,7 @@ def main():
         runs[label] = {}
         for f in args.files:
             print(f"go_parity: {label}: {f}", file=sys.stderr, flush=True)
-            r = runs[label][f] = run_file(ROOT / f, binary, versions[label], args.timeout, args.logs)
+            r = runs[label][f] = run_file(ROOT / f, binary, versions[label], args.timeout, args.logs, label == "Go")
             if label == "Go":
                 not_testing_go(f, r)
             passing = sum(s == PASS for s, _ in r.cases.values())

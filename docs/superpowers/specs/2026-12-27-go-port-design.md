@@ -50,7 +50,8 @@ cross-compiling; Swift, Nim and others: weak on Windows or crypto).
 - The existing black-box tests (`tests/test_pqc_scan.sh`, `tests/test_json_scan.py`, `tests/test_fleet.py`,
   `tests/test_parallel.py`, `tests/test_fixes_config.py`, the SSH and IKEv2 tests, `tests/smoke_release.py`) already take
   the binary from `SSLSCAN=`. They are the parity contract and must not be weakened to make the Go version pass.
-- Local machine: macOS, MacPorts only (never Homebrew), Go 1.27.4.
+- Local machine: macOS, MacPorts only (never Homebrew), Go 1.27.5 or later: go.mod's `toolchain go1.27.5` line makes
+  an older Go download it (1.27.4 has standard-library vulnerabilities fixed in 1.27.5), and CI pins the same release.
 
 ## Approaches considered
 

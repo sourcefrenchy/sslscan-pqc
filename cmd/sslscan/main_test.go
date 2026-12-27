@@ -22,8 +22,8 @@ func TestUnfinishedRefuses(t *testing.T) {
 	if code := run([]string{"sslscan", "--version"}, &stdout, &stderr, testColours); code != 1 {
 		t.Errorf("exit code %d, want 1", code)
 	}
-	if !strings.Contains(stderr.String(), "use the C release") {
-		t.Errorf("stderr %q does not point to the C release", stderr.String())
+	if want := "This Go port of sslscan-pqc is unfinished; use the C release.\n"; stderr.String() != want {
+		t.Errorf("stderr %q, want %q", stderr.String(), want)
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want nothing", stdout.String())
@@ -125,6 +125,9 @@ func TestVersionWithOutputs(t *testing.T) {
 		{[]string{"sslscan", "--version", "--html=-"}, 0, "", "", ""},
 		{[]string{"sslscan", "--version", "--json"}, 0, lines, "", ""},
 		{[]string{"sslscan", "--version", "--cbom=" + missing}, 0, lines, "", ""}, // Only scans open the other outputs.
+		// C prints nothing here (printf_error is silent once an output is on STDOUT); the Go port keeps the message,
+		// an accepted difference (docs/go-parity.md).
+		{[]string{"sslscan", "--version", "--cbom=-", "--xml=" + missing}, 1, "", "<red>ERROR: Could not open XML output file " + missing + ".<reset>\n", ""},
 	}
 	for _, tc := range tests {
 		os.Remove(filepath.Join(dir, "v.xml"))

@@ -618,6 +618,11 @@ func truncate(s string, n int) string {
 }
 
 // sameFile reports whether two paths name the same file, such as a.json and ./a.json. "-" is STDOUT.
+//
+// On Windows, C compares full paths ignoring case (_fullpath and _stricmp), which also catches files that don't exist
+// yet; the Go port does too, but folds case as Windows file systems do (Unicode, not only A-Z), and also compares
+// existing files as on other systems, which catches hard links, 8.3 short names and other spellings of one file. Both
+// are intended differences (docs/go-parity.md).
 func sameFile(a, b string) bool {
 	if a == b {
 		return true
@@ -628,7 +633,9 @@ func sameFile(a, b string) bool {
 	if runtime.GOOS == "windows" {
 		fullA, errA := filepath.Abs(a)
 		fullB, errB := filepath.Abs(b)
-		return errA == nil && errB == nil && strings.EqualFold(fullA, fullB)
+		if errA == nil && errB == nil && strings.EqualFold(fullA, fullB) {
+			return true
+		}
 	}
 	statA, errA := os.Stat(a)
 	statB, errB := os.Stat(b)

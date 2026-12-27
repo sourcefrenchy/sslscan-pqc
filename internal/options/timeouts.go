@@ -28,6 +28,14 @@ func (o *Options) ConnectionBudget() time.Duration {
 	return seconds(ConnectionSeconds + 5*int64(o.Timeout))
 }
 
+// ConnectionDeadline is the deadline of a connection opened at start: start plus ConnectionBudget, but never before
+// start. A budget of 0 or less is a deadline of start itself, so every read fails at once; it never means no limit.
+// The engine sets it on every connection (conn.SetDeadline), and calls SetReadDeadline only when ReadTimeout is above
+// 0. time.Time.Add can't wrap with the largest budget.
+func (o *Options) ConnectionDeadline(start time.Time) time.Time {
+	return start.Add(max(o.ConnectionBudget(), 0))
+}
+
 // DialTimeout is the limit on opening a TCP connection (the select() timeout of tcpConnectSocket). It is never 0,
 // since a net.Dialer reads 0 as no limit: for --connect-timeout=0 or less it is 1 ns, so the connection times out at
 // once, as select() with a zero timeout does (C fails a negative one with "select: Invalid argument").

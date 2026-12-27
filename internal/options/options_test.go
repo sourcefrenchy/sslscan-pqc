@@ -152,6 +152,8 @@ func TestParse(t *testing.T) {
 		{[]string{"[fe80::1"}, func(o *Options) bool { return o.Host == "fe80::1" && o.Port == 443 }},
 		{[]string{strings.Repeat("a", 600)}, func(o *Options) bool { return o.Host == strings.Repeat("a", 511) && o.Port == 443 }},
 		{[]string{"--sni-name=" + strings.Repeat("s", 600), "h"}, func(o *Options) bool { return o.SNIName == strings.Repeat("s", 511) }},
+		// C's strncpy leaves "xycdef" here (and overflows above 511 bytes); the last value wins, see docs/go-parity.md.
+		{[]string{"--sni-name=abcdef", "--sni-name=xy", "h"}, func(o *Options) bool { return o.SNIName == "xy" && o.SNISet }},
 	}
 	for _, tc := range tests {
 		if tc.ok == nil {
@@ -326,5 +328,52 @@ func TestPasswordIsNotPrinted(t *testing.T) {
 func TestParallelOnEverySystem(t *testing.T) {
 	if o := parse(t, "--parallel=8", "--targets=hosts.txt"); o.Parallel != 8 {
 		t.Errorf("parallel %d, want 8", o.Parallel)
+	}
+}
+
+// Files that don't exist yet are compared by name only on Windows, as in C: there two spellings of a new file are the
+// same file; elsewhere they are compared only once they exist.
+func TestSameFileByOS(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "new.json")
+	sep := string(filepath.Separator)
+	b := dir + sep + "." + sep + "NEW.json" // Not filepath.Join, which would clean it.
+	if runtime.GOOS != "windows" {
+		b = dir + sep + "." + sep + "new.json"
+	}
+	if got, want := sameFile(a, b), runtime.GOOS == "windows"; got != want {
+		t.Errorf("sameFile(%q, %q) = %v before they exist, want %v", a, b, got, want)
+	}
+	_, err := Parse([]string{"sslscan", "--json=" + a, "--xml=" + b, "h"})
+	if runtime.GOOS == "windows" {
+		if err == nil || !strings.Contains(err.Error(), "can't both write to") {
+			t.Errorf("--json and --xml to one new file on Windows: %v", err)
+		}
+	} else if err != nil {
+		t.Errorf("--json and --xml to a new file: %v", err)
+	}
+	if runtime.GOOS == "windows" && !sameFile(filepath.Join(dir, "É.json"), filepath.Join(dir, "é.json")) {
+		t.Error("É.json and é.json are one file on Windows")
+	}
+}
+
+// A hard link is the same file on every system, whatever its name (on Windows C misses it).
+func TestSameFileHardLink(t *testing.T) {
+	dir := t.TempDir()
+	a, b := filepath.Join(dir, "a.json"), filepath.Join(dir, "b.json")
+	if err := os.WriteFile(a, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(a, b); err != nil {
+		t.Skip("no hard links here:", err)
+	}
+	if !sameFile(a, b) {
+		t.Errorf("sameFile(%q, %q) = false for a hard link", a, b)
+	}
+	if sameFile(a, filepath.Join(dir, "c.json")) {
+		t.Error("a file is the same as one that doesn't exist")
+	}
+	if _, err := Parse([]string{"sslscan", "--html=" + b, "--baseline=" + a, "--pqc", "h"}); err == nil || !strings.Contains(err.Error(), "would overwrite the --baseline file") {
+		t.Errorf("--html over the --baseline file through a hard link: %v", err)
 	}
 }

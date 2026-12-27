@@ -40,3 +40,32 @@ func TestTimeouts(t *testing.T) {
 		t.Error("seconds does not saturate")
 	}
 }
+
+// The connection deadline is never before the start, and the largest budget doesn't wrap around.
+func TestConnectionDeadline(t *testing.T) {
+	start := time.Now()
+	for _, tc := range []struct {
+		timeout int
+		want    time.Time
+	}{
+		{3, start.Add(75 * time.Second)},
+		{-12, start},
+		{math.MinInt32, start}, // The budget is spent at once; it never means no limit.
+		{-13, start},
+	} {
+		o := parse(t, fmt.Sprintf("--timeout=%d", tc.timeout), "h")
+		if got := o.ConnectionDeadline(start); !got.Equal(tc.want) {
+			t.Errorf("--timeout=%d: deadline %v after the start, want %v", tc.timeout, got.Sub(start), tc.want.Sub(start))
+		}
+	}
+	for _, timeout := range []int{math.MinInt32, -13} {
+		if o := parse(t, fmt.Sprintf("--timeout=%d", timeout), "h"); o.ConnectionBudget() > 0 {
+			t.Errorf("--timeout=%d: budget %v, want 0 or less", timeout, o.ConnectionBudget())
+		}
+	}
+	o := parse(t, fmt.Sprintf("--timeout=%d", math.MaxInt32), "h")
+	got := o.ConnectionDeadline(start)
+	if !got.After(start) || got.Year() < start.Year()+290 {
+		t.Errorf("--timeout=%d: deadline %v, want about 292 years after %v", math.MaxInt32, got, start)
+	}
+}

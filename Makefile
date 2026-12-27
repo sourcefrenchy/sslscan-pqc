@@ -244,7 +244,8 @@ analyze:
 	for f in $(SRCS); do $(ANALYZE_CC) --analyze -Xclang -analyzer-werror $(CFLAGS) $(CPPFLAGS) $(DEFINES) -o /dev/null $$f || exit 1; done
 
 # The Go port (unfinished; see docs/go-parity.md), built with the goport tag so that it runs. No shell syntax in the
-# recipe, so that it also works with mingw32-make and cmd.exe. make go-clean removes it; make clean is the C build's.
+# recipe, so that make go also works with mingw32-make and cmd.exe (the uname and git calls above print errors there,
+# harmlessly). make go-clean removes it, with rm, so it needs a POSIX shell; make clean is the C build's.
 GO_EXE = sslscan-go$(shell go env GOEXE)
 .PHONY: go go-clean
 go: export CGO_ENABLED = 0
