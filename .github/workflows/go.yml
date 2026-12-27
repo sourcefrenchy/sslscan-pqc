@@ -29,6 +29,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: scripts have LF line endings (.gitattributes), also on Windows
+        run: |
+          if git ls-files -z -- '*.sh' '*.py' | xargs -0 grep -l $'\r'; then echo "CR in the scripts above"; exit 1; fi
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: '1.27.5' # The toolchain line of go.mod; move both forward together.
@@ -47,13 +50,16 @@ jobs:
       - name: go test -tags goport
         run: go test -tags goport ./...
       - name: cross-compile for every system
+        # -buildvcs=false: the binaries must not depend on the checkout's state (vcs.modified), which may differ
+        # between runners; the release names its version with -ldflags -X main.version.
         run: |
+          git status --porcelain
           test "$(go env CGO_ENABLED)" = 0
           for target in windows/amd64 windows/arm64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
             echo "$target"
             ext=; [ "${target%/*}" = windows ] && ext=.exe
-            GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o "dist/sslscan-${target%/*}-${target#*/}$ext" ./cmd/sslscan
-            GOOS=${target%/*} GOARCH=${target#*/} go build -tags goport -trimpath -o "dist/sslscan-goport-${target%/*}-${target#*/}$ext" ./cmd/sslscan
+            GOOS=${target%/*} GOARCH=${target#*/} go build -buildvcs=false -trimpath -o "dist/sslscan-${target%/*}-${target#*/}$ext" ./cmd/sslscan
+            GOOS=${target%/*} GOARCH=${target#*/} go build -buildvcs=false -tags goport -trimpath -o "dist/sslscan-goport-${target%/*}-${target#*/}$ext" ./cmd/sslscan
           done
           ls -l dist
           # The same format on every runner (Windows' sha256sum marks binary files with *).
@@ -66,16 +72,26 @@ jobs:
           path: dist/
           if-no-files-found: error
       - name: run the binaries built for this system
-        run: tools/go_smoke.sh dist "$(go env GOOS)-$(go env GOARCH)" "$(go env GOEXE)"
+        run: bash tools/go_smoke.sh dist "$(go env GOOS)-$(go env GOARCH)" "$(go env GOEXE)"
+      # SHELL=cmd.exe: otherwise GNU make on Windows runs the recipe with the sh.exe it finds on PATH (Git's).
       - name: make go under cmd.exe
         if: runner.os == 'Windows'
         shell: cmd
         run: |
-          make go || exit /b 1
+          where make || exit /b 1
+          make --version || exit /b 1
+          make SHELL=cmd.exe go || exit /b 1
           sslscan-go.exe --version || exit /b 1
-      - name: the Go port needs no cgo
+      - name: the Go port needs no cgo, on any system
         if: runner.os == 'Linux'
-        run: test -z "$(CGO_ENABLED=1 go list -tags goport -deps -f '{{if .CgoFiles}}{{.ImportPath}}{{end}}' ./cmd/sslscan)"
+        run: |
+          for os in linux windows darwin; do
+            cgo=$(GOOS=$os CGO_ENABLED=1 go list -tags goport -deps -f '{{if .CgoFiles}}{{.ImportPath}}{{end}}' ./cmd/sslscan)
+            if [ -n "$cgo" ]; then echo "$os: packages with cgo: $cgo"; exit 1; fi
+          done
+      - name: tests of tests/go_parity.py
+        if: runner.os == 'Linux'
+        run: python3 -I tests/test_go_parity.py -v
       - name: vet and compile the tests for the other systems
         if: runner.os == 'Linux'
         run: |
@@ -93,7 +109,11 @@ jobs:
             GOOS=$os "$RUNNER_TEMP/bin/staticcheck" ./...
             GOOS=$os "$RUNNER_TEMP/bin/staticcheck" -tags goport ./...
           done
-          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+          # govulncheck reports only what affects the GOOS it checks for.
+          for os in linux windows darwin; do
+            GOOS=$os go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+            GOOS=$os go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags goport ./...
+          done
 
   # The binaries cross-compiled on Linux, run on each system they are for; and the same binaries from every runner.
   cross:
@@ -101,7 +121,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-26, windows-2025]
+        # One runner for each of the six binaries.
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -125,7 +146,7 @@ jobs:
           esac
           dist=$RUNNER_TEMP/dists/dist-Linux
           chmod +x "$dist"/*
-          tools/go_smoke.sh "$dist" "$n" "$ext"
+          bash tools/go_smoke.sh "$dist" "$n" "$ext"
       - name: every runner built the same binaries
         if: runner.os == 'Linux'
         # -trimpath builds with one Go release are reproducible, whatever system builds them.
@@ -151,9 +172,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -qq openssh-server libxml2-utils nginx haproxy apache2
           # The --ike-prove and SSH tests need ML-KEM and ML-DSA in Python's cryptography; Ubuntu's package is too old.
-          # Pinned by version, not by hash: an accepted risk, see docs/go-parity.md.
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install -q 'cryptography==51.0.1'
+          "$RUNNER_TEMP/venv/bin/pip" install -q --require-hashes --only-binary=:all: -r tests/requirements-parity.txt
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - name: OpenSSL command line tool for the test servers (the release's OpenSSL version)
         run: |

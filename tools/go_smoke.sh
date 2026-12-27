@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Checks the Go port's binaries for one system: sslscan-goport-<system> runs, and sslscan-<system> (built without
 # -tags goport) refuses to run.  Run on the system the binaries are for.
-# Usage: go_smoke.sh <dist directory> <goos-goarch> <exe suffix>
+# Usage: go_smoke.sh <dist directory> <goos-goarch> <exe suffix> [<version>]
+# The version that --version must print is, by default, the one in cmd/sslscan/main.go; give the one passed to
+# -ldflags "-X main.version=..." for a release build.
 set -euo pipefail
 
 dist=$1 n=$2 ext=${3-}
+want=${4-$(sed -n 's/^var version = "\(.*\)"$/\1/p' "$(dirname "$0")/../cmd/sslscan/main.go")}
 port=$dist/sslscan-goport-$n$ext unfinished=$dist/sslscan-$n$ext
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -12,7 +15,8 @@ fail() { echo "go_smoke: $n: $*" >&2; exit 1; }
 
 [ -x "$port" ] && [ -x "$unfinished" ] || fail "no binaries in $dist"
 "$port" --version > "$tmp/version.txt"
-[ "$(head -1 "$tmp/version.txt")" = 3.0.0-dev ] || fail "--version: $(cat "$tmp/version.txt")"
+[ -n "$want" ] || fail "no version in cmd/sslscan/main.go; give it as the fourth argument"
+[ "$(head -1 "$tmp/version.txt")" = "$want" ] || fail "--version: $(cat "$tmp/version.txt") (expected $want)"
 "$port" --help --no-colour > "$tmp/help.txt"
 grep -q -- '--pqc' "$tmp/help.txt" || fail "--help has no --pqc"
 if grep -q $'\x1b' "$tmp/help.txt"; then fail "colours after --no-colour"; fi

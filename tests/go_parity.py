@@ -3,6 +3,9 @@
 
   python3 tests/go_parity.py --c ./sslscan --go ./sslscan-go [--out docs/go-parity.md] [--gate M2]
 
+The C binary is the release build (make static).  It must print git describe's version, with the -static that make
+static adds if it has one; --c-version gives another.
+
 Each test file runs once per binary, with SSLSCAN set to it (tests/smoke_release.py gets the binary as its argument;
 for the Go binary, tests/smoke_release_go.py runs instead: the same checks, but the second line of --version must name
 the Go release, not OpenSSL, and both are the row "built with <library>").
@@ -16,6 +19,11 @@ bash, openssl ($OPENSSL) and the servers the tests start are taken from PATH, an
 On a Mac, use MacPorts' tools, never Homebrew's:
 
   PATH=/opt/local/bin:$PATH OPENSSL=/opt/local/bin/openssl python3 tests/go_parity.py ...
+
+The table also lists every option of the C scanner (its --help, internal/options/testdata/help.txt, and the options
+that sslscan.c parses without listing them), with its state in the Go port and the test cases that use it.
+Python's cryptography must be installed from tests/requirements-parity.txt.  The table names the tools it used, but
+shows paths in a home or temporary directory only by their file name.
 
 Only local servers are used, as the tests themselves do.  The exit code is 0 however many cases fail, unless --gate is
 given: then it is 1 if any case that tests/go_parity_gates.json lists for that milestone fails for the Go binary ("*"
@@ -39,6 +47,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 GATES = ROOT / "tests" / "go_parity_gates.json"
+HELP = ROOT / "internal" / "options" / "testdata" / "help.txt"  # The C scanner's --help, which the Go port prints too.
+GO_OPTIONS = ROOT / "internal" / "options" / "options.go"
+# Options whose effect the Go port has, not only parses; move an option here when its behaviour is ported.
+PORTED = {"--help", "-h", "--version", "--no-colour", "--no-color"}
 DEFAULT_FILES = ["tests/test_pqc_scan.sh", "tests/test_json_scan.py", "tests/test_fleet.py", "tests/test_parallel.py",
                  "tests/test_fixes_config.py", "tests/smoke_release.py"]
 PASS, FAIL, SKIP, NOT_RUN = "pass", "FAIL", "skipped", "not run"
@@ -80,11 +92,19 @@ def run_shell(path, env, timeout, logs):
     with tempfile.TemporaryDirectory(prefix="go-parity-") as tmp:
         names = Path(tmp) / "names"
         names.touch()
+        ended = Path(tmp) / "ended"
         trap = ('if [ "${NAME-}" != "$__goparity_last" ]; then __goparity_last=${NAME-}; '
                 'printf "%s\\n" "$__goparity_last" >> "$GOPARITY_NAMES"; fi')
-        command = [env.get("GOPARITY_BASH", "bash"), "-c", f"set -T; __goparity_last=; trap '{trap}' DEBUG; . \"$0\"", str(path)]
-        out, status = execute(command, dict(env, GOPARITY_NAMES=str(names)), timeout, logs)
+        # Where the script ended: the line of its exit command, or "end" if it ran to its last line.  Neither is
+        # written if it stopped otherwise (set -u, a signal, the timeout).
+        record_exit = ('exit() { [ "${BASH_SOURCE[1]-}" = "$__goparity_script" ] && '
+                       'printf "%s\\n" "${BASH_LINENO[0]}" > "$GOPARITY_ENDED"; builtin exit "$@"; }')
+        command = [env.get("GOPARITY_BASH", "bash"), "-c",
+                   f"__goparity_script=$0; {record_exit}; set -T; __goparity_last=; trap '{trap}' DEBUG; . \"$0\"; "
+                   'status=$?; trap - DEBUG; echo end > "$GOPARITY_ENDED"; builtin exit $status', str(path)]
+        out, status = execute(command, dict(env, GOPARITY_NAMES=str(names), GOPARITY_ENDED=str(ended)), timeout, logs)
         order = [n for n in dict.fromkeys(names.read_text(errors="replace").splitlines()) if n]
+        end = ended.read_text().strip() if ended.exists() else ""
     for name in order:
         result.add(name, PASS)
     by_length = sorted(order, key=len, reverse=True)
@@ -97,6 +117,10 @@ def run_shell(path, env, timeout, logs):
             result.add(name or rest.split(":")[0].strip(), FAIL, rest)
         elif re.match(r"^\S+: .*\bskipping\b", line) or re.match(r"^note: .*\bnot tested\b", line):
             result.add(line, SKIP)
+    # A script that stopped before its last line (its last command is exit) stopped in the case that was running.
+    lines = path.read_text(errors="replace").rstrip().splitlines()
+    if order and end not in ("end", str(len(lines))):
+        result.add(order[-1], FAIL, "the script stopped during this case")
     finish(result, status, failed, timeout)
     return result
 
@@ -304,20 +328,116 @@ def not_testing_go(f, result):
             result.cases[name] = (C_ONLY, why)
 
 
-def expected_versions():
-    """The versions the binaries must print: the C build's comes from git describe, as in the Makefile; the Go one's
-    from cmd/sslscan/main.go."""
+def expected_go_version():
+    """The version the Go binary must print, from cmd/sslscan/main.go."""
     go = re.search(r'^var version = "([^"]+)"', (ROOT / "cmd" / "sslscan" / "main.go").read_text(), re.M)
-    return git("describe", "--tags", "--always", "--dirty=-wip"), go.group(1) if go else "unknown"
+    return go.group(1) if go else "unknown"
+
+
+def expected_c_version(binary):
+    """The version the C binary must print: git describe's, as in the Makefile, with the -static that make static
+    adds if the binary has it."""
+    describe = git("describe", "--tags", "--always", "--dirty=-wip")
+    if binary and version_of(binary) == describe + "-static":
+        return describe + "-static"
+    return describe
+
+
+HELP_ENTRY = re.compile(r"^  ((-[^\s,]+)((?:, -[^\s,]+)*))")  # A line of --help that lists an option, and its aliases.
+
+
+def option_list():
+    """The C scanner's options, in the order of its --help: (label, the string the tests use, alias); then those that
+    sslscan.c parses without listing them.  Also returns the mismatches between sslscan.c and internal/options."""
+    rows = []
+    for line in HELP.read_text(encoding="utf-8").splitlines():
+        if m := re.match(HELP_ENTRY, line):
+            label = m.group(1)
+            for o in [m.group(2)] + re.findall(r"-[^\s,]+", m.group(3)):
+                rows.append((label, o))
+    literal = lambda path: set(re.findall(r'"(--?[a-zA-Z0-9][-a-zA-Z0-9]*=?)"', path.read_text(encoding="utf-8")))
+    c, go = literal(ROOT / "sslscan.c"), literal(GO_OPTIONS)
+    listed = {re.sub(r"=.*", "=", o) for _, o in rows}
+    hidden = [(o, o) for o in sorted(c - listed)]
+    problems = [f"`{o}` is parsed by sslscan.c, not by internal/options" for o in sorted(c - go)]
+    problems += [f"`{o}` is parsed by internal/options, not by sslscan.c" for o in sorted(go - c)]
+    problems += [f"`{o}` is in --help, not parsed by sslscan.c" for o in sorted(listed - c)]
+    options = {}
+    for label, o in rows + hidden:
+        options.setdefault(label, []).append(re.sub(r"=.*", "=", o))
+    return options, go, problems
+
+
+def option_state(strings, go):
+    if all(o in PORTED for o in strings):
+        return "ported"
+    return "parsed only" if all(o in go for o in strings) else "not yet ported"
+
+
+def uses_option(text, o):
+    return re.search(r"(?<![-\w])" + re.escape(o) + ("" if o.endswith("=") else r"(?![-\w=])"), text) is not None
+
+
+OTHER_PROGRAMS = re.compile(r"\$OPENSSL|\$SSHD|\bssh-keygen\b|\bopenssl\b|\bpython3\b")
+
+
+def option_users(files):
+    """For each test file: the text of each of its cases, if the cases can be told apart in the source (the test
+    methods of a Python test file), else the whole file as one."""
+    import ast
+    users = {}
+    for f in files:
+        text = (ROOT / f).read_text(encoding="utf-8", errors="replace")
+        cases = {}
+        if f.endswith(".py") and Path(f).name != "smoke_release.py":
+            for node in ast.walk(ast.parse(text)):
+                if isinstance(node, ast.ClassDef):
+                    for item in node.body:
+                        if isinstance(item, ast.FunctionDef) and item.name.startswith("test"):
+                            cases[f"{node.name}.{item.name}"] = ast.get_source_segment(text, item) or ""
+        if not cases:
+            # The lines that run other programs (the test servers, ssh-keygen) have options of their own.
+            text = "\n".join(line for line in text.splitlines() if "SSLSCAN" in line or not OTHER_PROGRAMS.search(line))
+        users[f] = cases or {None: text}
+    return users
+
+
+def options_table(files, runs):
+    options, go, problems = option_list()
+    in_help = {m.group(1) for line in HELP.read_text(encoding="utf-8").splitlines()
+               if (m := re.match(HELP_ENTRY, line))}
+    users = option_users(files)
+    lines = ["## Options", "",
+             "Every option of the C scanner and its state in the Go port: ported (it has its effect), parsed only (the",
+             "command line is read as in C, but the option has no effect yet), or not yet ported.  The tests that use an",
+             "option are the test methods whose source names it, or the whole file where cases can't be told apart",
+             "there (without its lines that run other programs, such as the test servers).", ""]
+    lines += [f"- **Mismatch:** {p}" for p in problems] + ([""] if problems else [])
+    lines += ["| Option | Go | Tests that use it (Go passing) |", "|---|---|---|"]
+    for label, strings in options.items():
+        used = []
+        for f in files:
+            names = [n for n, text in users[f].items() if any(uses_option(text, o) for o in strings)]
+            if not names:
+                continue
+            if names == [None]:
+                used.append(f"`{Path(f).name}` (whole file)")
+                continue
+            go_run = runs.get("Go", {}).get(f)
+            passing = sum(go_run.cases.get(n, (NOT_RUN,))[0] == PASS for n in names) if go_run else "n/a"
+            used.append(f"`{Path(f).name}`: {len(names)} ({passing})")
+        listed = "" if label in in_help else " (not in --help)"
+        lines.append(f"| `{label}`{listed} | {option_state(strings, go)} | {', '.join(used) or 'none'} |")
+    return lines
 
 
 def table(files, runs, binaries, notes):
     lines = ["# Go port parity", "",
              "Generated by `tests/go_parity.py`; do not edit the table by hand (the notes at the end are kept).", "",
              f"- Generated: {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
-             f"- Commit: `{git('rev-parse', '--short', 'HEAD')}`"]
+             f"- Commit: `{git('describe', '--always', '--dirty', '--abbrev=7', '--match=NONE')}` (-dirty: with changes not committed)"]
     for label, binary in binaries.items():
-        lines.append(f"- {label}: `{binary.relative_to(ROOT) if binary.is_relative_to(ROOT) else binary}`, version `{version_of(binary)}`"
+        lines.append(f"- {label}: `{binary.relative_to(ROOT) if binary.is_relative_to(ROOT) else shown_path(binary)}`, version `{version_of(binary)}`"
                      if binary else f"- {label}: not run")
     lines += [f"- {what}: {text}" for what, text in environment()]
     lines += ["", "A skipped case, or one that did not run, counts as failing.  So does a case shown as \"C only\" for Go: it",
@@ -336,8 +456,29 @@ def table(files, runs, binaries, notes):
         for n in case_names(runs, f):
             cells = [runs[label][f].cases.get(n, (NOT_RUN,))[0] if runs.get(label) else "n/a" for label in ("C", "Go")]
             lines.append(f"| `{Path(f).name}` | {cell(n)} | {cells[0]} | {cells[1]} |")
+    lines += [""] + options_table(files, runs)
     lines += ["", NOTES_BEGIN, notes.strip(), NOTES_END, ""]
-    return "\n".join(lines)
+    return scrub("\n".join(lines))
+
+
+# Paths shown in full in the table; any other path is shown by its file name only, since it may name the person or
+# the session that made the table (a home directory, a temporary directory).
+SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/opt/", "/System/")
+PRIVATE = re.compile(r"(/private)?/tmp/\S*|(/private)?/var/folders/\S*|/Users/[^/\s`]+|/home/[^/\s`]+")
+
+
+def shown_path(path):
+    path = str(path)
+    if path.startswith(SYSTEM_PREFIXES) or os.sep not in path:
+        return path
+    return "…/" + os.path.basename(path)
+
+
+def scrub(text):
+    """The table with what is left of local paths (in a case's name, say) replaced: a home by ~, a temporary
+    directory by <tmp>."""
+    text = text.replace(str(ROOT), ".")
+    return PRIVATE.sub(lambda m: "~" if m.group(0).startswith(("/Users/", "/home/")) else "<tmp>", text)
 
 
 def environment():
@@ -352,10 +493,10 @@ def environment():
     echo_version = 'echo "$BASH_VERSION"'
     bash, openssl = tool(os.environ.get("GOPARITY_BASH", "bash")), tool(os.environ.get("OPENSSL", "openssl"))
     return [("System", f"{platform.system()} {platform.release()} {platform.machine()}"),
-            ("bash", f"{first_line(bash, '-c', echo_version)} (`{bash}`)"),
-            ("OpenSSL for the test servers", f"{first_line(openssl, 'version')} (`{openssl}`)"),
-            ("Python", f"{platform.python_version()}, cryptography {first_line(sys.executable, '-c', probe)} (`{sys.executable}`)"),
-            ("Servers", ", ".join(f"{name} `{tool(name, missing='not found')}`" for name in SERVERS))]
+            ("bash", f"{first_line(bash, '-c', echo_version)} (`{shown_path(bash)}`)"),
+            ("OpenSSL for the test servers", f"{first_line(openssl, 'version')} (`{shown_path(openssl)}`)"),
+            ("Python", f"{platform.python_version()}, cryptography {first_line(sys.executable, '-c', probe)} (`{shown_path(sys.executable)}`)"),
+            ("Servers", ", ".join(f"{name} `{shown_path(tool(name, missing='not found'))}`" for name in SERVERS))]
 
 
 # Servers that some cases start, and skip without.
@@ -430,8 +571,8 @@ def main():
     parser.add_argument("--logs", type=Path, help="append the output of every test run to this file")
     parser.add_argument("--bash", default=os.environ.get("GOPARITY_BASH", "bash"), help="the bash that runs the shell tests (default: bash)")
     parser.add_argument("--allow-old-bash", action="store_true", help="run even if --bash is older than 4.4 (many shell cases then fail)")
-    c_version, go_version = expected_versions()
-    parser.add_argument("--c-version", default=c_version, help=f"the version the C binary must print (default: {c_version})")
+    go_version = expected_go_version()
+    parser.add_argument("--c-version", help="the version the C binary must print (default: git describe's, with -static if the binary has it)")
     parser.add_argument("--go-version", default=go_version, help=f"the version the Go binary must print (default: {go_version})")
     parser.add_argument("--unittest", help=argparse.SUPPRESS)
     parser.add_argument("--report", help=argparse.SUPPRESS)
@@ -453,6 +594,10 @@ def main():
                    "(with set -u, an empty array stops it), so many of its cases would fail for both binaries")
         if not args.allow_old_bash:
             parser.error(problem + "; give --bash, or --allow-old-bash")
+        print(f"go_parity: warning: {problem}", file=sys.stderr)
+    if args.c_version is None:
+        args.c_version = expected_c_version(binaries["C"])
+    for problem in option_list()[2]:
         print(f"go_parity: warning: {problem}", file=sys.stderr)
     if args.logs:
         args.logs.write_text("")

@@ -4,3 +4,7 @@
 go.mod text eol=lf
 go.sum text eol=lf
 internal/**/testdata/** -text
+# Scripts that CI runs with bash or Python on Windows too: a CR at the end of a line breaks them
+# ("set -euo pipefail\r", "#!/usr/bin/env bash\r").
+*.sh text eol=lf
+*.py text eol=lf
