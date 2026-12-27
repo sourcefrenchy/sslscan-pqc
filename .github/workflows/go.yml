@@ -148,7 +148,7 @@ jobs:
           chmod +x "$dist"/*
           bash tools/go_smoke.sh "$dist" "$n" "$ext"
       - name: every runner built the same binaries
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-26.04'
         # -trimpath builds with one Go release are reproducible, whatever system builds them.
         run: |
           cd "$RUNNER_TEMP/dists"
