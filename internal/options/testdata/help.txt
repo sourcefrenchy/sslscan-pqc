@@ -1,0 +1,106 @@
+                   _
+           ___ ___| |___  ___ __ _ _ __
+          / __/ __| / __|/ __/ _` | '_ \
+          \__ \__ \ \__ \ (_| (_| | | | |
+          |___/___/_|___/\___\__,_|_| |_|
+
+
+		2.2.4-pqc5-19-ga78f5a8
+		OpenSSL 3.6.5 29 Sep 2026
+
+
+Command:
+  sslscan [options] [host:port | host]
+
+Options:
+  --targets=<file>     A file containing a list of hosts to check.
+                       Hosts can  be supplied  with ports (host:port)
+  --nmap=<file>        Check the TLS, SSH and IKEv2 ports that nmap found open, from the file it wrote
+                       with -oX or -oG
+  --parallel=<n>       Check up to n hosts of --targets or --nmap at a time (1 to 64, default 1)
+  --sni-name=<name>    Hostname for SNI
+  --ipv4, -4           Only use IPv4
+  --ipv6, -6           Only use IPv6
+
+  --show-certificate   Show full certificate information
+  --show-certificates  Show chain full certificates information
+  --show-client-cas    Show trusted CAs for TLS client auth
+  --no-check-certificate  Don't warn about weak certificate algorithm or keys
+  --ocsp               Request OCSP response from server
+  --pk=<file>          A file containing the private key or a PKCS#12 file
+                       containing a private key/certificate pair
+  --pkpass=<password>  The password for the private  key or PKCS#12 file
+  --certs=<file>       A file containing PEM/ASN1 formatted client certificates
+
+  --ssl2               Only check if SSLv2 is enabled
+  --ssl3               Only check if SSLv3 is enabled
+  --tls10              Only check TLSv1.0 ciphers
+  --tls11              Only check TLSv1.1 ciphers
+  --tls12              Only check TLSv1.2 ciphers
+  --tls13              Only check TLSv1.3 ciphers
+  --tlsall             Only check TLS ciphers (all versions)
+  --show-ciphers       Show supported client ciphers
+  --show-cipher-ids    Show cipher ids
+  --iana-names         Use IANA/RFC cipher names rather than OpenSSL ones
+  --show-times         Show handshake times in milliseconds
+
+  --no-cipher-details  Disable EC curve names and EDH/RSA key lengths output
+  --no-ciphersuites    Do not check for supported ciphersuites
+  --no-compression     Do not check for TLS compression (CRIME)
+  --no-fallback        Do not check for TLS Fallback SCSV
+  --no-groups          Do not enumerate key exchange groups
+  --all-groups         Enumerate key exchange groups for all supported TLS versions
+  --no-heartbleed      Do not check for OpenSSL Heartbleed (CVE-2014-0160)
+  --no-renegotiation   Do not check for TLS renegotiation
+  --show-sigs          Enumerate signature algorithms
+  --pqc                Only assess post-quantum readiness
+
+  --starttls-ftp       STARTTLS setup for FTP
+  --starttls-imap      STARTTLS setup for IMAP
+  --starttls-irc       STARTTLS setup for IRC
+  --starttls-ldap      STARTTLS setup for LDAP
+  --starttls-mysql     STARTTLS setup for MYSQL
+  --starttls-pop3      STARTTLS setup for POP3
+  --starttls-psql      STARTTLS setup for PostgreSQL
+  --starttls-smtp      STARTTLS setup for SMTP
+  --starttls-xmpp      STARTTLS setup for XMPP
+  --xmpp-server        Use a server-to-server XMPP handshake
+  --rdp                Send RDP preamble before starting scan
+
+  --bugs               Enable SSL implementation bug work-arounds
+  --no-colour          Disable coloured output
+  --sleep=<msec>       Pause between connection request. Default is disabled
+  --timeout=<sec>      Set socket timeout. Default is 3s
+  --connect-timeout=<sec>  Set connect timeout. Default is 75s
+  --verbose            Display verbose output
+  --version            Display the program version
+  --xml=<file>         Output results to an XML file. Use - for STDOUT.
+  --json               Output results as JSON to STDOUT
+  --json=<file>        Output results to a JSON file
+  --cbom=<file>        Write a CycloneDX 1.6 cryptography bill of materials (- for STDOUT)
+  --sarif=<file>       Write the --pqc and --ssh findings as SARIF 2.1.0 (- for STDOUT)
+  --html=<file>        Write a report for people as one HTML file (- for STDOUT)
+  --baseline=<file>    Show what changed since an earlier scan, saved with --json=<file>
+  --fix                With --pqc, --ssh or --ike, show configuration to paste for what can be
+                       fixed: nginx, Apache, HAProxy, OpenSSH and strongSwan
+  --ssh                Assess SSH post-quantum readiness instead of TLS (port 22).
+                       In a --targets file, ssh://host[:port] does this for one line
+  --ike                Assess IKEv2 (IPsec VPN) post-quantum key exchange instead of TLS
+                       (UDP port 500). In a --targets file, ike://host[:port] does this for one line
+  --ike-prove          With --ike, check that the chosen ML-KEM key exchange completes.  This sends an IKE_AUTH
+                       that is bound to fail, so the gateway logs a failed authentication.  Only use it on
+                       gateways you are allowed to test.
+  --policy=<id>        Whose deadlines --pqc reports: nist, us-federal, cnsa2, uk-ncsc, eu, asd, chrome (default: nist)
+  --quic               With --pqc, also test the key exchange of HTTP/3 (QUIC) on the same UDP port
+  --origin=<address>   With --pqc, also test the origin server behind a CDN, using the same SNI name
+  --fail-on=<list>     Exit with code 3 if a host meets any of these conditions:
+                       unreachable, and with --pqc: not-ready, action-required,
+                       not-post-quantum, inconclusive, fail, warn, a guidance id
+                       such as cnsa-2.0 (fails unless met), overdue (a --policy deadline
+                       has passed), or a finding id; and with --baseline: regressed, removed
+  --help               Display the help text you are now reading
+
+Example:
+  sslscan 127.0.0.1
+  sslscan [::1]
+
