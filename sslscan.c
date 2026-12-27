@@ -229,12 +229,14 @@ SSL_CTX *new_CTX(const SSL_METHOD *method) {
     ERR_clear_error();
 #if OPENSSL_VERSION_MAJOR >= 4
   /* OpenSSL 4.1 offers 39 signature algorithms, adding SLH-DSA and SM2, and some servers (LibreSSL 3.3, for one) end the
-   * handshake with decode_error when a ClientHello has more than 32.  These are OpenSSL 3's 26, in the same order. */
+   * handshake with decode_error when a ClientHello has more than 32.  These are OpenSSL 3's 26, in the same order, and
+   * the six SHA-2 SLH-DSA ones, so that a server with only an SLH-DSA certificate still answers. */
   if (!SSL_CTX_set1_sigalgs_list(ret, "mldsa65:mldsa87:mldsa44:ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:"
                                       "ed25519:ed448:ecdsa_brainpoolP256r1tls13_sha256:ecdsa_brainpoolP384r1tls13_sha384:"
                                       "ecdsa_brainpoolP512r1tls13_sha512:rsa_pss_pss_sha256:rsa_pss_pss_sha384:rsa_pss_pss_sha512:"
                                       "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha256:rsa_pkcs1_sha384:"
-                                      "rsa_pkcs1_sha512:ecdsa_sha224:rsa_pkcs1_sha224:dsa_sha224:dsa_sha256:dsa_sha384:dsa_sha512"))
+                                      "rsa_pkcs1_sha512:ecdsa_sha224:rsa_pkcs1_sha224:dsa_sha224:dsa_sha256:dsa_sha384:dsa_sha512:"
+                                      "slhdsa_sha2_128s:slhdsa_sha2_128f:slhdsa_sha2_192s:slhdsa_sha2_192f:slhdsa_sha2_256s:slhdsa_sha2_256f"))
     ERR_clear_error();
 #endif
   return ret;
@@ -7373,6 +7375,7 @@ int testSignatureAlgorithms(struct sslCheckOptions *options) {
     uint16_t sig_id;
     char *sig_name;
     char *color;
+    int tls13_only;
   };
 
 #define COL_PLAIN ""
@@ -7411,6 +7414,19 @@ int testSignatureAlgorithms(struct sslCheckOptions *options) {
     {0x0904, "mldsa44", COL_GREEN},
     {0x0905, "mldsa65", COL_GREEN},
     {0x0906, "mldsa87", COL_GREEN},
+    /* SLH-DSA (FIPS 205), registered for TLS 1.3 only by draft-reddy-tls-slhdsa. */
+    {0x0911, "slhdsa_sha2_128s", COL_GREEN, 1},
+    {0x0912, "slhdsa_sha2_128f", COL_GREEN, 1},
+    {0x0913, "slhdsa_sha2_192s", COL_GREEN, 1},
+    {0x0914, "slhdsa_sha2_192f", COL_GREEN, 1},
+    {0x0915, "slhdsa_sha2_256s", COL_GREEN, 1},
+    {0x0916, "slhdsa_sha2_256f", COL_GREEN, 1},
+    {0x0917, "slhdsa_shake_128s", COL_GREEN, 1},
+    {0x0918, "slhdsa_shake_128f", COL_GREEN, 1},
+    {0x0919, "slhdsa_shake_192s", COL_GREEN, 1},
+    {0x091a, "slhdsa_shake_192f", COL_GREEN, 1},
+    {0x091b, "slhdsa_shake_256s", COL_GREEN, 1},
+    {0x091c, "slhdsa_shake_256f", COL_GREEN, 1},
   };
 
   unsigned int printed_header = 0;
@@ -7459,6 +7475,8 @@ int testSignatureAlgorithms(struct sslCheckOptions *options) {
       char *sig_name = signature_algorithms[i].sig_name;
       char *color = signature_algorithms[i].color;
 
+      if (signature_algorithms[i].tls13_only && tls_version != TLSv1_3)
+        continue;
 
       /* Make generic TLS extensions (with SNI, accepted EC point formats, etc). */
       tls_extensions = makeTLSExtensions(options, 0);

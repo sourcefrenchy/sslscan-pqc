@@ -181,6 +181,16 @@ scan "ML-DSA certificate only" "$DIR/mldsa-root.crt" $(chain mldsa)
 expect 'id="pq-auth-only" severity="warn"'
 refuse 'id="pq-key-exchange"'
 
+# SLH-DSA in TLS needs OpenSSL 4.1, in the server and in the scanner, which uses it to find that TLSv1.3 is enabled.
+if "$SSLSCAN" --version 2>/dev/null | grep -q '^OpenSSL [4-9]' && $OPENSSL genpkey -algorithm SLH-DSA-SHA2-128f -out "$DIR/slhdsa.key" 2>/dev/null &&
+   $OPENSSL req -x509 -new -key "$DIR/slhdsa.key" -subj /CN=localhost -days 30 -out "$DIR/slhdsa.crt" 2>/dev/null; then
+  ARGS=--show-sigs scan "SLH-DSA certificate" "$DIR/slhdsa.crt" -cert "$DIR/slhdsa.crt" -key "$DIR/slhdsa.key" -tls1_3
+  expect '<connection-signature-algorithm sslversion="TLSv1.3" name="slhdsa_sha2_128f" id="0x0912" />'
+  refuse 'name="slhdsa_sha2_128s"' 'sslversion="TLSv1.2" name="slhdsa'
+else
+  echo "note: SLH-DSA in TLS not tested, as it needs OpenSSL 4.1 or later"
+fi
+
 # OpenSSL can't use a composite key yet: the server only sends it, at security level 0 so that it accepts it.
 cat "$DIR/mldsa-int.crt" tests/composite-mldsa65-p384.pem > "$DIR/composite-chain.crt"
 scan "composite ML-DSA certificate in the chain" "$DIR/none" -cert "$DIR/mldsa.crt" -key "$DIR/mldsa.key" -cert_chain "$DIR/composite-chain.crt" -cipher DEFAULT@SECLEVEL=0
