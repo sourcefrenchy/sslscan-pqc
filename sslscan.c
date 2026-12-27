@@ -146,6 +146,13 @@
 #include "targets.h"
 #include "workers.h"
 
+/* OpenSSL 4 returns const from getters that OpenSSL 3 doesn't, and takes const in functions that OpenSSL 3 doesn't. */
+#if OPENSSL_VERSION_MAJOR >= 4
+#define OSSL4_CONST const
+#else
+#define OSSL4_CONST
+#endif
+
 #ifdef _WIN32
   /* On Windows, close() doesn't close a socket: with MinGW it does nothing, and with Visual Studio it crashes.  This file
      only closes sockets there.  After the headers, which declare close(). */
@@ -173,6 +180,22 @@ const SSL_METHOD *TLSv1_3_method(void)
     return TLS_method();
 }
 
+#if OPENSSL_VERSION_MAJOR >= 4
+/* OpenSSL 4 removed the methods for a single protocol version.  The scanner still uses them to say which version a test
+ * is for, so here they are stand-ins that only new_CTX() accepts: it makes a version-flexible context limited to that
+ * version, which is what the old methods were. */
+static const struct { const SSL_METHOD *(*base)(void); int version; } legacy_methods[] = {
+  { TLS_client_method, TLS1_VERSION }, { TLS_client_method, TLS1_1_VERSION }, { TLS_client_method, TLS1_2_VERSION },
+  { TLS_method, TLS1_1_VERSION }, { TLS_method, TLS1_2_VERSION },
+};
+#define LEGACY_METHOD(i) ((const SSL_METHOD *)&legacy_methods[i])
+const SSL_METHOD *TLSv1_client_method(void) { return LEGACY_METHOD(0); }
+const SSL_METHOD *TLSv1_1_client_method(void) { return LEGACY_METHOD(1); }
+const SSL_METHOD *TLSv1_2_client_method(void) { return LEGACY_METHOD(2); }
+const SSL_METHOD *TLSv1_1_method(void) { return LEGACY_METHOD(3); }
+const SSL_METHOD *TLSv1_2_method(void) { return LEGACY_METHOD(4); }
+#endif
+
 /* Callback set through SSL_set_security_callback() and SSL_CTX_set_security_callback().  Allows all weak algorithms. */
 static int security_callback_allow_all(const SSL *s, const SSL_CTX *ctx, int op, int bits, int nid, void *other, void *ex) {
   return 1;
@@ -180,7 +203,23 @@ static int security_callback_allow_all(const SSL *s, const SSL_CTX *ctx, int op,
 
 /* Creates an SSL_CTX using SSL_CTX_new(), sets the security level to 0, and sets the permissive security callback on it.  Free with FREE_CTX(). */
 SSL_CTX *new_CTX(const SSL_METHOD *method) {
+#if OPENSSL_VERSION_MAJOR >= 4
+  int version = 0;
+  for (size_t i = 0; i < sizeof(legacy_methods) / sizeof(legacy_methods[0]); i++)
+    if (method == LEGACY_METHOD(i)) {
+      version = legacy_methods[i].version;
+      method = legacy_methods[i].base();
+    }
   SSL_CTX *ret = SSL_CTX_new(method);
+  if (ret != NULL && version && (!SSL_CTX_set_min_proto_version(ret, version) || !SSL_CTX_set_max_proto_version(ret, version))) {
+    SSL_CTX_free(ret);
+    ret = NULL;
+  }
+#else
+  SSL_CTX *ret = SSL_CTX_new(method);
+#endif
+  if (ret == NULL)
+    return NULL;
   SSL_CTX_set_security_level(ret, 0);
   SSL_CTX_set_security_callback(ret, security_callback_allow_all);
   SSL_CTX_set_quiet_shutdown(ret, 1);
@@ -188,6 +227,16 @@ SSL_CTX *new_CTX(const SSL_METHOD *method) {
   /* OpenSSL doesn't offer every post-quantum group by default, so servers that only accept one of the others would look broken. */
   if (!SSL_CTX_set1_groups_list(ret, "DEFAULT:?SecP256r1MLKEM768:?SecP384r1MLKEM1024:?MLKEM1024:?MLKEM768:?MLKEM512"))
     ERR_clear_error();
+#if OPENSSL_VERSION_MAJOR >= 4
+  /* OpenSSL 4.1 offers 39 signature algorithms, adding SLH-DSA and SM2, and some servers (LibreSSL 3.3, for one) end the
+   * handshake with decode_error when a ClientHello has more than 32.  These are OpenSSL 3's 26, in the same order. */
+  if (!SSL_CTX_set1_sigalgs_list(ret, "mldsa65:mldsa87:mldsa44:ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:"
+                                      "ed25519:ed448:ecdsa_brainpoolP256r1tls13_sha256:ecdsa_brainpoolP384r1tls13_sha384:"
+                                      "ecdsa_brainpoolP512r1tls13_sha512:rsa_pss_pss_sha256:rsa_pss_pss_sha384:rsa_pss_pss_sha512:"
+                                      "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha256:rsa_pkcs1_sha384:"
+                                      "rsa_pkcs1_sha512:ecdsa_sha224:rsa_pkcs1_sha224:dsa_sha224:dsa_sha256:dsa_sha384:dsa_sha512"))
+    ERR_clear_error();
+#endif
   return ret;
 }
 
@@ -1017,7 +1066,7 @@ static void jsonAddCertificate(struct sslCheckOptions *options, X509 *x509, int 
     return;
   struct json *extensions = json_add_array(cert, "extensions");
   for (int i = 0; i < X509_get_ext_count(x509); i++) {
-    X509_EXTENSION *ext = X509_get_ext(x509, i);
+    OSSL4_CONST X509_EXTENSION *ext = X509_get_ext(x509, i);
     struct json *extension = json_add_object(extensions, NULL);
     OBJ_obj2txt(name, sizeof(name), X509_EXTENSION_get_object(ext), 0);
     json_add_string(extension, "name", name);
@@ -2164,7 +2213,7 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
     X509 *x509Cert = NULL;
     EVP_PKEY *publicKey = NULL;
     char certAlgorithm[80];
-    X509_EXTENSION *extension = NULL;
+    OSSL4_CONST X509_EXTENSION *extension = NULL;
     const X509_ALGOR *palg = NULL;
     const ASN1_OBJECT *paobj = NULL;
 
@@ -2370,9 +2419,9 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                             if (!(X509_FLAG_COMPAT & X509_FLAG_NO_ISSUER))
                             {
                                 int cnindex;
-                                X509_NAME *subj;
-                                X509_NAME_ENTRY *e;
-                                ASN1_STRING *d;
+                                const X509_NAME *subj;
+                                const X509_NAME_ENTRY *e;
+                                const ASN1_STRING *d;
                                 const char *subject;
                                 const char *issuer;
                                 char *subject_name = NULL;
@@ -2741,6 +2790,31 @@ int ocspRequest(struct sslCheckOptions *options)
     return status;
 }
 
+/* The version in a ResponseData's DER: [0] EXPLICIT INTEGER, absent for v1.  Only OpenSSL's own encoding is read here. */
+static long ocsp_respdata_version(const OCSP_BASICRESP *br) {
+    unsigned char *der = NULL;
+    const unsigned char *p;
+    long version = 0, len;
+    int tag, class;
+    int n = i2d_OCSP_RESPDATA((OCSP_RESPDATA *)OCSP_resp_get0_respdata(br), &der);
+
+    if (n <= 0)
+        return 0;
+    p = der;
+    if (!(ASN1_get_object(&p, &len, &tag, &class, n) & 0x80) && tag == V_ASN1_SEQUENCE && class == V_ASN1_UNIVERSAL) {
+        const unsigned char *body = p;
+        long left = len;
+        if (left > 0 && *body == 0xa0 && !(ASN1_get_object(&body, &len, &tag, &class, left) & 0x80)) {
+            ASN1_INTEGER *v = d2i_ASN1_INTEGER(NULL, &body, len);
+            if (v != NULL)
+                version = ASN1_INTEGER_get(v);
+            ASN1_INTEGER_free(v);
+        }
+    }
+    OPENSSL_free(der);
+    return version;
+}
+
 static int ocsp_resp_cb(SSL *s, void *arg) {
     struct sslCheckOptions *options = arg;
     const unsigned char *p = NULL;
@@ -2749,14 +2823,10 @@ static int ocsp_resp_cb(SSL *s, void *arg) {
     BIO *bp = xml_to_stdout ? BIO_new(BIO_s_null()) : BIO_new_fp(stdout, BIO_NOCLOSE);
     int i = 0;
     long l = 0;
-    OCSP_CERTID *cid = NULL;
     OCSP_BASICRESP *br = NULL;
-    OCSP_RESPID *rid = NULL;
-    OCSP_RESPDATA *rd = NULL;
-    OCSP_CERTSTATUS *cst = NULL;
-    OCSP_REVOKEDINFO *rev = NULL;
-    OCSP_SINGLERESP *single = NULL;
-    OCSP_RESPBYTES *rb = NULL;
+    const ASN1_OCTET_STRING *rid_key = NULL;
+    const X509_NAME *rid_name = NULL;
+    STACK_OF(X509_EXTENSION) *exts = NULL;
 
 
     len = SSL_get_tlsext_status_ocsp_resp(s, &p);
@@ -2775,137 +2845,134 @@ static int ocsp_resp_cb(SSL *s, void *arg) {
         goto err;
     }
 
-    rb = o->responseBytes;
-    l = ASN1_ENUMERATED_get(o->responseStatus);
+    l = OCSP_response_status(o);
     if (BIO_printf(bp, "OCSP Response Status: %s (0x%lx)\n",
                    OCSP_response_status_str(l), l) <= 0)
         goto err;
-    if (rb == NULL)
-        return 1;
+    if (l != OCSP_RESPONSE_STATUS_SUCCESSFUL) // Only a successful response has a body (RFC 6960, section 4.2.1).
+        goto err;
     if (BIO_puts(bp, "Response Type: ") <= 0)
         goto err;
-    if (i2a_ASN1_OBJECT(bp, rb->responseType) <= 0)
+    if ((br = OCSP_response_get1_basic(o)) == NULL) { // NULL for any type but id-pkix-ocsp-basic, or a body that doesn't parse.
+        BIO_puts(bp, "(unknown response type)\n");
         goto err;
-    if (OBJ_obj2nid(rb->responseType) != NID_id_pkix_OCSP_basic) {
-        BIO_puts(bp, " (unknown response type)\n");
-        return 1;
     }
-
-    if ((br = OCSP_response_get1_basic(o)) == NULL)
+    if (i2a_ASN1_OBJECT(bp, OBJ_nid2obj(NID_id_pkix_OCSP_basic)) <= 0)
         goto err;
-    rd = &br->tbsResponseData;
-    l = ASN1_INTEGER_get(rd->version);
+
+    l = ocsp_respdata_version(br);
     if (BIO_printf(bp, "\nVersion: %lu (0x%lx)\n", l + 1, l) <= 0)
         goto err;
     if (BIO_puts(bp, "Responder Id: ") <= 0)
         goto err;
 
-    rid = &rd->responderId;
-    switch (rid->type) {
-    case V_OCSP_RESPID_NAME:
-        X509_NAME_print_ex(bp, rid->value.byName, 0, XN_FLAG_ONELINE);
-        break;
-    case V_OCSP_RESPID_KEY:
-        i2a_ASN1_STRING(bp, rid->value.byKey, 0);
-        break;
+    if (OCSP_resp_get0_id(br, &rid_key, &rid_name)) {
+        if (rid_name != NULL)
+            X509_NAME_print_ex(bp, rid_name, 0, XN_FLAG_ONELINE);
+        else if (rid_key != NULL)
+            i2a_ASN1_STRING(bp, rid_key, 0);
     }
 
     if (BIO_printf(bp, "\nProduced At: ") <= 0)
         goto err;
-    if (!ASN1_GENERALIZEDTIME_print(bp, rd->producedAt))
+    if (!ASN1_GENERALIZEDTIME_print(bp, OCSP_resp_get0_produced_at(br)))
         goto err;
     if (BIO_printf(bp, "\nResponses:\n") <= 0)
         goto err;
-    for (i = 0; i < sk_OCSP_SINGLERESP_num(rd->responses); i++) {
-        if (!sk_OCSP_SINGLERESP_value(rd->responses, i))
+    for (i = 0; i < OCSP_resp_count(br); i++) {
+        OCSP_SINGLERESP *single = OCSP_resp_get0(br, i);
+        ASN1_GENERALIZEDTIME *revtime = NULL, *thisupd = NULL, *nextupd = NULL;
+        int reason = -1, status, j;
+
+        if (single == NULL)
             continue;
-        single = sk_OCSP_SINGLERESP_value(rd->responses, i);
-        cid = single->certId;
-        if (ocsp_certid_print(bp, cid, 4) <= 0)
+        if (ocsp_certid_print(bp, OCSP_SINGLERESP_get0_id(single), 4) <= 0)
             goto err;
-        cst = single->certStatus;
+        status = OCSP_single_get0_status(single, &reason, &revtime, &thisupd, &nextupd);
         struct json *response = json_add_item(ocsp, "responses");
-        json_add_string(response, "status", OCSP_cert_status_str(cst->type));
+        json_add_string(response, "status", OCSP_cert_status_str(status));
         json_add_bool(response, "verified", false); // As stapled by the server: its signature is not checked.
-        if (cst->type == V_OCSP_CERTSTATUS_REVOKED)
-            jsonAddTime(response, "revoked", cst->value.revoked->revocationTime);
-        jsonAddTime(response, "this_update", single->thisUpdate);
-        if (single->nextUpdate) // Without this, ASN1_TIME_to_tm() would give the current time.
-            jsonAddTime(response, "next_update", single->nextUpdate);
+        if (status == V_OCSP_CERTSTATUS_REVOKED && revtime != NULL)
+            jsonAddTime(response, "revoked", revtime);
+        if (thisupd != NULL)
+            jsonAddTime(response, "this_update", thisupd);
+        if (nextupd != NULL) // Without this, ASN1_TIME_to_tm() would give the current time.
+            jsonAddTime(response, "next_update", nextupd);
         if (BIO_puts(bp, "    Cert Status: ") <= 0)
             goto err;
-        if (cst->type == V_OCSP_CERTSTATUS_GOOD) {
-          if (BIO_printf(bp, "%s%s%s", COL_GREEN, OCSP_cert_status_str(cst->type), RESET) <= 0)
+        if (status == V_OCSP_CERTSTATUS_GOOD) {
+            if (BIO_printf(bp, "%s%s%s", COL_GREEN, OCSP_cert_status_str(status), RESET) <= 0)
                 goto err;
-	} else if (cst->type == V_OCSP_CERTSTATUS_REVOKED) {
-            if (BIO_printf(bp, "%s%s%s", COL_RED, OCSP_cert_status_str(cst->type), RESET) <= 0)
+        } else if (status == V_OCSP_CERTSTATUS_REVOKED) {
+            if (BIO_printf(bp, "%s%s%s", COL_RED, OCSP_cert_status_str(status), RESET) <= 0)
                 goto err;
-            rev = cst->value.revoked;
             if (BIO_printf(bp, "\n    Revocation Time: ") <= 0)
                 goto err;
-            if (!ASN1_GENERALIZEDTIME_print(bp, rev->revocationTime))
+            if (!ASN1_GENERALIZEDTIME_print(bp, revtime))
                 goto err;
-            if (rev->revocationReason) {
-                l = ASN1_ENUMERATED_get(rev->revocationReason);
+            if (reason >= 0) {
                 if (BIO_printf(bp,
-                               "\n    Revocation Reason: %s (0x%lx)",
-                               OCSP_crl_reason_str(l), l) <= 0)
+                               "\n    Revocation Reason: %s (0x%x)",
+                               OCSP_crl_reason_str(reason), reason) <= 0)
                     goto err;
             }
         } else {
-	  if (BIO_printf(bp, "%s%s%s", COL_YELLOW, OCSP_cert_status_str(cst->type), RESET) <= 0)
-	    goto err;
-	}
+            if (BIO_printf(bp, "%s%s%s", COL_YELLOW, OCSP_cert_status_str(status), RESET) <= 0)
+                goto err;
+        }
         if (BIO_printf(bp, "\n    This Update: ") <= 0)
             goto err;
-        if (!ASN1_GENERALIZEDTIME_print(bp, single->thisUpdate))
+        if (!ASN1_GENERALIZEDTIME_print(bp, thisupd))
             goto err;
-        if (single->nextUpdate) {
+        if (nextupd != NULL) {
             if (BIO_printf(bp, "\n    Next Update: ") <= 0)
                 goto err;
-            if (!ASN1_GENERALIZEDTIME_print(bp, single->nextUpdate))
+            if (!ASN1_GENERALIZEDTIME_print(bp, nextupd))
                 goto err;
         }
         if (BIO_write(bp, "\n", 1) <= 0)
             goto err;
 
-        if (!X509V3_extensions_print(bp,
-                                     "Response Single Extensions",
-                                     single->singleExtensions, 0, 4))
+        /* X509V3_extensions_print() wants a stack, which OpenSSL doesn't give out, so this makes one that borrows the extensions. */
+        exts = sk_X509_EXTENSION_new_null();
+        if (exts == NULL)
             goto err;
+        for (j = 0; j < OCSP_SINGLERESP_get_ext_count(single); j++)
+            if (!sk_X509_EXTENSION_push(exts, (X509_EXTENSION *)OCSP_SINGLERESP_get_ext(single, j)))
+                goto err;
+        if (!X509V3_extensions_print(bp, "Response Single Extensions", exts, 0, 4))
+            goto err;
+        sk_X509_EXTENSION_free(exts);
+        exts = NULL;
         if (BIO_write(bp, "\n", 1) <= 0)
             goto err;
     }
-    /*
-    if (!X509V3_extensions_print(bp, "Response Extensions",
-                                 rd->responseExtensions, 0, 4))
-        goto err;
-    if (X509_signature_print(bp, &br->signatureAlgorithm, br->signature) <= 0)
-        goto err;
-
-    for (i = 0; i < sk_X509_num(br->certs); i++) {
-        X509_print(bp, sk_X509_value(br->certs, i));
-        PEM_write_bio_X509(bp, sk_X509_value(br->certs, i));
-    }
-    */
  err:
-  if (o != NULL) { OCSP_RESPONSE_free(o); o = NULL; }
+  sk_X509_EXTENSION_free(exts); // Only the stack: the extensions belong to the response.
+  OCSP_BASICRESP_free(br);
+  OCSP_RESPONSE_free(o);
   BIO_free(bp);
   return 1;
 }
 
-int ocsp_certid_print(BIO *bp, OCSP_CERTID *a, int indent)
+int ocsp_certid_print(BIO *bp, const OCSP_CERTID *a, int indent)
 {
+    ASN1_OCTET_STRING *name_hash = NULL, *key_hash = NULL;
+    ASN1_OBJECT *md = NULL;
+    ASN1_INTEGER *serial = NULL;
+
+    if (a == NULL || !OCSP_id_get0_info(&name_hash, &md, &key_hash, &serial, (OCSP_CERTID *)a))
+        return 0;
     BIO_printf(bp, "%*sCertificate ID:\n", indent, "");
     indent += 2;
     BIO_printf(bp, "%*sHash Algorithm: ", indent, "");
-    i2a_ASN1_OBJECT(bp, a->hashAlgorithm.algorithm);
+    i2a_ASN1_OBJECT(bp, md);
     BIO_printf(bp, "\n%*sIssuer Name Hash: ", indent, "");
-    i2a_ASN1_STRING(bp, &a->issuerNameHash, 0);
+    i2a_ASN1_STRING(bp, name_hash, 0);
     BIO_printf(bp, "\n%*sIssuer Key Hash: ", indent, "");
-    i2a_ASN1_STRING(bp, &a->issuerKeyHash, 0);
+    i2a_ASN1_STRING(bp, key_hash, 0);
     BIO_printf(bp, "\n%*sSerial Number: ", indent, "");
-    i2a_ASN1_INTEGER(bp, &a->serialNumber);
+    i2a_ASN1_INTEGER(bp, serial);
     BIO_printf(bp, "\n");
     return 1;
 }
@@ -2924,8 +2991,8 @@ int showCertificate(struct sslCheckOptions *options)
     X509 *x509Cert = NULL;
     EVP_PKEY *publicKey = NULL;
     const SSL_METHOD *sslMethod = NULL;
-    ASN1_OBJECT *asn1Object = NULL;
-    X509_EXTENSION *extension = NULL;
+    const ASN1_OBJECT *asn1Object = NULL;
+    OSSL4_CONST X509_EXTENSION *extension = NULL;
     char buffer[1024];
     long tempLong = 0;
     int tempInt = 0;
@@ -3059,7 +3126,9 @@ int showCertificate(struct sslCheckOptions *options)
                                     // Cert Serial No. - Code adapted from OpenSSL's crypto/asn1/t_x509.c
                                     if (!(X509_FLAG_COMPAT & X509_FLAG_NO_SERIAL))
                                     {
-                                        ASN1_INTEGER *bs;
+                                        const ASN1_INTEGER *bs;
+                                        const unsigned char *bs_data;
+                                        int bs_len;
                                         BIO *bp;
                                         BIO *xml_bp;
                                         bp = xml_to_stdout ? BIO_new(BIO_s_null()) : BIO_new_fp(stdout, BIO_NOCLOSE);
@@ -3068,12 +3137,14 @@ int showCertificate(struct sslCheckOptions *options)
                                         long l;
                                         int i;
                                         const char *neg;
-                                        bs=X509_get_serialNumber(x509Cert);
+                                        bs=X509_get0_serialNumber(x509Cert);
+                                        bs_data=ASN1_STRING_get0_data(bs);
+                                        bs_len=ASN1_STRING_length(bs);
 
                                         if (BIO_write(bp,"    Serial Number:",18) <= 0)
                                             return(1);
 
-                                        if (bs->length <= 4)
+                                        if (bs_len <= 4)
                                         {
                                             l=ASN1_INTEGER_get(bs);
                                             if (l < 0)
@@ -3091,7 +3162,7 @@ int showCertificate(struct sslCheckOptions *options)
                                         }
                                         else
                                         {
-                                            neg=(bs->type == V_ASN1_NEG_INTEGER)?" (Negative)":"";
+                                            neg=(ASN1_STRING_type(bs) == V_ASN1_NEG_INTEGER)?" (Negative)":"";
                                             if (BIO_printf(bp,"%1s%s","",neg) <= 0)
                                                 return(1);
 
@@ -3099,20 +3170,20 @@ int showCertificate(struct sslCheckOptions *options)
                                                 if (BIO_printf(xml_bp,"   <serial>") <= 0)
                                                     return(1);
 
-                                            for (i=0; i<bs->length; i++)
+                                            for (i=0; i<bs_len; i++)
                                             {
-                                                if (BIO_printf(bp,"%02x%c",bs->data[i],
-                                                               ((i+1 == bs->length)?'\n':':')) <= 0)
+                                                if (BIO_printf(bp,"%02x%c",bs_data[i],
+                                                               ((i+1 == bs_len)?'\n':':')) <= 0)
                                                     return(1);
                                                 if (options->xmlOutput) {
-                                                    if (i+1 == bs->length)
+                                                    if (i+1 == bs_len)
                                                     {
-                                                        if (BIO_printf(xml_bp,"%02x",bs->data[i]) <= 0)
+                                                        if (BIO_printf(xml_bp,"%02x",bs_data[i]) <= 0)
                                                             return(1);
                                                     }
                                                     else
                                                     {
-                                                        if (BIO_printf(xml_bp,"%02x%c",bs->data[i], ':') <= 0)
+                                                        if (BIO_printf(xml_bp,"%02x%c",bs_data[i], ':') <= 0)
                                                             return(1);
                                                     }
                                                 }
@@ -7813,7 +7884,7 @@ static void pqcDescribeMTC(X509 *x, struct pqc_cert *c) {
 
   c->is_mtc = true;
   if (X509_NAME_entry_count(issuer) == 1) {
-    X509_NAME_ENTRY *entry = X509_NAME_get_entry(issuer, 0);
+    const X509_NAME_ENTRY *entry = X509_NAME_get_entry(issuer, 0);
     const ASN1_STRING *id = X509_NAME_ENTRY_get_data(entry);
     char oid[40];
     if (OBJ_obj2txt(oid, sizeof(oid), X509_NAME_ENTRY_get_object(entry), 1) > 0 && strcmp(oid, PQC_TRUST_ANCHOR_ID_OID) == 0 &&

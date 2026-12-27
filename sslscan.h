@@ -243,71 +243,6 @@ struct renegotiationOutput
     int secure;
 };
 
-/* For OCSP processing.  Taken from crypto/ocsp/ocsp_local.h in OpenSSL, which does not seem to be normally exposed externally. */
-struct ocsp_response_st {
-    ASN1_ENUMERATED *responseStatus;
-    OCSP_RESPBYTES *responseBytes;
-};
-
-struct ocsp_resp_bytes_st {
-    ASN1_OBJECT *responseType;
-    ASN1_OCTET_STRING *response;
-};
-
-struct ocsp_responder_id_st {
-    int type;
-    union {
-        X509_NAME *byName;
-        ASN1_OCTET_STRING *byKey;
-    } value;
-};
-typedef struct ocsp_responder_id_st OCSP_RESPID;
-
-struct ocsp_response_data_st {
-    ASN1_INTEGER *version;
-    OCSP_RESPID responderId;
-    ASN1_GENERALIZEDTIME *producedAt;
-    STACK_OF(OCSP_SINGLERESP) *responses;
-    STACK_OF(X509_EXTENSION) *responseExtensions;
-};
-typedef struct ocsp_response_data_st OCSP_RESPDATA;
-
-struct ocsp_basic_response_st {
-    OCSP_RESPDATA tbsResponseData;
-    X509_ALGOR signatureAlgorithm;
-    ASN1_BIT_STRING *signature;
-    STACK_OF(X509) *certs;
-};
-
-struct ocsp_single_response_st {
-    OCSP_CERTID *certId;
-    OCSP_CERTSTATUS *certStatus;
-    ASN1_GENERALIZEDTIME *thisUpdate;
-    ASN1_GENERALIZEDTIME *nextUpdate;
-    STACK_OF(X509_EXTENSION) *singleExtensions;
-};
-
-struct ocsp_cert_status_st {
-    int type;
-    union {
-        ASN1_NULL *good;
-        OCSP_REVOKEDINFO *revoked;
-        ASN1_NULL *unknown;
-    } value;
-};
-
-struct ocsp_revoked_info_st {
-    ASN1_GENERALIZEDTIME *revocationTime;
-    ASN1_ENUMERATED *revocationReason;
-};
-
-struct ocsp_cert_id_st {
-    X509_ALGOR hashAlgorithm;
-    ASN1_OCTET_STRING issuerNameHash;
-    ASN1_OCTET_STRING issuerKeyHash;
-    ASN1_INTEGER serialNumber;
-};
-
 #define BS_DEFAULT_NEW_SIZE 256 /* The starting size of the buffer when bs_new() is used. */
 struct _bs {
   unsigned char *buf;
@@ -355,7 +290,7 @@ bs *makeCiphersuiteListMissing(unsigned int tls_version);
 bs *makeClientHello(struct sslCheckOptions *options, unsigned int version, bs *ciphersuite_list, bs *tls_extensions);
 bs *makeTLSExtensions(struct sslCheckOptions *options, unsigned int include_signature_algorithms);
 void markFoundCiphersuite(unsigned short server_cipher_id, unsigned int tls_version);
-int ocsp_certid_print(BIO *bp, OCSP_CERTID *a, int indent);
+int ocsp_certid_print(BIO *bp, const OCSP_CERTID *a, int indent);
 static int ocsp_resp_cb(SSL *s, void *arg);
 int readOrLogAndClose(int, void *, size_t, const struct sslCheckOptions *);
 char *resolveCipherID(unsigned short cipher_id, int *cipher_bits);

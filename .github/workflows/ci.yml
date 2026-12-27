@@ -49,6 +49,28 @@ jobs:
       - name: make analyze (clang static analyzer)
         if: matrix.cc == 'clang'
         run: make analyze ANALYZE_CC=clang CPPFLAGS=-I/opt/openssl35/include
+  # Releases are built with OpenSSL 3.5, but people building it themselves may have OpenSSL 4.
+  build_openssl4:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: build OpenSSL 4.1.1
+        run: |
+          curl -sSfLO https://github.com/openssl/openssl/releases/download/openssl-4.1.1/openssl-4.1.1.tar.gz
+          echo "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62  openssl-4.1.1.tar.gz" | sha256sum -c
+          tar xzf openssl-4.1.1.tar.gz
+          cd openssl-4.1.1
+          ./Configure --prefix=/opt/openssl4 --libdir=lib shared enable-weak-ssl-ciphers no-tests
+          make -j $(nproc --all)
+          make install_sw install_ssldirs
+      - name: make check against OpenSSL 4.1.1
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq openssh-server libxml2-utils nginx-light haproxy apache2
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q 'cryptography==51.0.1'
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
+          make check LDFLAGS="-L/opt/openssl4/lib -Wl,-rpath,/opt/openssl4/lib" CFLAGS=-I/opt/openssl4/include OPENSSL=/opt/openssl4/bin/openssl
   build_mingw:
     runs-on: ubuntu-latest
     steps:

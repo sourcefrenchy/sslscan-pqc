@@ -304,7 +304,7 @@ Both accept `-` for stdout, if no other output uses it, and are written when the
 
 ## Building
 
-Building works as in upstream sslscan and needs OpenSSL 3.5 or later.
+Building works as in upstream sslscan and needs OpenSSL 3.5 or later. OpenSSL 4 works too, and CI tests 4.1.1; the release binaries use 3.5, the long-term support branch.
 
 On Linux, distributions with OpenSSL 3.5 (Debian 13, for example) build with their own packages:
 
