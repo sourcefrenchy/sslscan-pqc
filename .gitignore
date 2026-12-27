@@ -53,3 +53,8 @@ crash-*
 leak-*
 timeout-*
 oom-*
+
+# Go port
+/sslscan-go
+/dist/
+!/cmd/sslscan/
