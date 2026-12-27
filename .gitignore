@@ -56,5 +56,6 @@ oom-*
 
 # Go port
 /sslscan-go
+/sslscan-go.exe
 /dist/
 !/cmd/sslscan/

@@ -243,10 +243,16 @@ ANALYZE_CC ?= $(FUZZ_CC)
 analyze:
 	for f in $(SRCS); do $(ANALYZE_CC) --analyze -Xclang -analyzer-werror $(CFLAGS) $(CPPFLAGS) $(DEFINES) -o /dev/null $$f || exit 1; done
 
-# The Go port (unfinished; see docs/go-parity.md), built with the goport tag so that it runs.
-.PHONY: go
+# The Go port (unfinished; see docs/go-parity.md), built with the goport tag so that it runs. No shell syntax in the
+# recipe, so that it also works with mingw32-make and cmd.exe. make go-clean removes it; make clean is the C build's.
+GO_EXE = sslscan-go$(shell go env GOEXE)
+.PHONY: go go-clean
+go: export CGO_ENABLED = 0
 go:
-	CGO_ENABLED=0 go build -tags goport -trimpath -o sslscan-go ./cmd/sslscan
+	go build -tags goport -trimpath -o $(GO_EXE) ./cmd/sslscan
+
+go-clean:
+	$(RM) $(GO_EXE)
 
 clean:
 	rm -f sslscan tests/test_pqc tests/test_json tests/test_export tests/test_baseline tests/test_summary tests/test_report tests/test_fixes tests/test_targets tests/test_workers tests/quic_server tests/ta_server tests/sslscan_short tests/fuzz_pqc tests/fuzz_json tests/fuzz_targets

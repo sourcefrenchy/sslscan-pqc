@@ -66,3 +66,19 @@ func TestPolicy(t *testing.T) {
 		t.Errorf("ids %q", got)
 	}
 }
+
+// A policy from PolicyLookup or PolicyDefault is a copy: changing it leaves the table as it was.
+func TestPolicyIsACopy(t *testing.T) {
+	p := PolicyLookup("nist")
+	p.Name = "changed"
+	p.Rules[0].OverdueAt = 1
+	p.Rules = append(p.Rules, PolicyRule{Profile: "x"})
+	d := PolicyDefault()
+	if d.Name != "NIST IR 8547" || d.Rules[0].OverdueAt != 2082758400 || len(d.Rules) != 2 {
+		t.Errorf("the table changed: %+v", d)
+	}
+	d.Rules[1].When = "changed"
+	if PolicyLookup("nist").Rules[1].When != "by the end of 2035" {
+		t.Error("PolicyDefault returned the table's rules")
+	}
+}

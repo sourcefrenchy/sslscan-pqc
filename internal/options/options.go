@@ -112,7 +112,7 @@ type Options struct {
 	Sleep               uint   // --sleep: pause between connections, in milliseconds.
 	ClientCertsFile     string // --certs
 	PrivateKeyFile      string // --pk
-	PrivateKeyPassword  string // --pkpass
+	PrivateKeyPassword  Secret // --pkpass
 }
 
 // Error is a command line that sslscan refuses. It exits with code 1 after printing "ERROR: " and the message,
@@ -198,6 +198,8 @@ func Parse(args []string) (*Options, error) {
 			if o.Parallel < 1 || o.Parallel > WorkersMax {
 				return fail("--parallel needs a number from 1 to %d.", WorkersMax)
 			}
+			// The C scanner refuses --parallel above 1 on Windows, where it can't fork; the Go port allows it
+			// everywhere (an accepted difference, see docs/go-parity.md).
 			continue
 		}
 		if v, ok := value("--xml="); ok {
@@ -233,7 +235,7 @@ func Parse(args []string) (*Options, error) {
 			continue
 		}
 		if v, ok := value("--pkpass="); ok {
-			o.PrivateKeyPassword = v
+			o.PrivateKeyPassword = Secret(v)
 			continue
 		}
 		if v, ok := value("--fail-on="); ok {

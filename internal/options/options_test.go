@@ -2,9 +2,12 @@ package options
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -54,7 +57,7 @@ func TestParse(t *testing.T) {
 		{[]string{"--no-check-certificate", "h"}, func(o *Options) bool { return !o.CheckCertificate }},
 		{[]string{"--ocsp", "h"}, func(o *Options) bool { return o.OCSPStatus }},
 		{[]string{"--pk=key.pem", "h"}, func(o *Options) bool { return o.PrivateKeyFile == "key.pem" }},
-		{[]string{"--pkpass=secret", "h"}, func(o *Options) bool { return o.PrivateKeyPassword == "secret" }},
+		{[]string{"--pkpass=secret", "h"}, func(o *Options) bool { return string(o.PrivateKeyPassword) == "secret" }},
 		{[]string{"--certs=certs.pem", "h"}, func(o *Options) bool { return o.ClientCertsFile == "certs.pem" }},
 		{[]string{"--ssl2", "h"}, func(o *Options) bool { return o.SSLVersion == SSLv2 }},
 		{[]string{"--ssl3", "h"}, func(o *Options) bool { return o.SSLVersion == SSLv3 }},
@@ -250,9 +253,7 @@ func TestParseErrors(t *testing.T) {
 //
 // The two version lines (the scanner's, then OpenSSL's) differ and are not compared.
 func TestHelpMatchesC(t *testing.T) {
-	saved := Colours
-	Colours = unixColours // The files come from a build for macOS or Linux.
-	defer func() { Colours = saved }()
+	banner := Banner{Program: "sslscan", Version: "3.0.0-test", Library: "Go test"}
 	versions := regexp.MustCompile("(?m)^((?:\x1b\\[[0-9;]*m)?\t\t).*$")
 	for _, tc := range []struct {
 		file   string
@@ -262,8 +263,10 @@ func TestHelpMatchesC(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Git may check the files out with CRLF line endings (.gitattributes asks it not to).
+		want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))
 		var got bytes.Buffer
-		Help(&got, tc.colour)
+		Help(&got, unixColours.For(tc.colour), banner) // The files come from a build for macOS or Linux.
 		g := versions.ReplaceAllString(got.String(), "${1}VERSION")
 		w := versions.ReplaceAllString(string(want), "${1}VERSION")
 		if g != w {
@@ -282,8 +285,46 @@ func TestHelpMatchesC(t *testing.T) {
 				}
 			}
 		}
-		if !strings.Contains(got.String(), "\t\t"+Version+"\n\t\t"+Library+"\n") {
-			t.Errorf("%s: no version lines for %q and %q", tc.file, Version, Library)
+		if !strings.Contains(got.String(), "\t\t"+banner.Version+"\n\t\t"+banner.Library+"\n") {
+			t.Errorf("%s: no version lines for %q and %q", tc.file, banner.Version, banner.Library)
 		}
+	}
+}
+
+// Windows gets the lighter colours of sslscan.h; the other systems the standard ones.
+func TestSystemColours(t *testing.T) {
+	want := "\x1b[31m"
+	if runtime.GOOS == "windows" {
+		want = "\x1b[91m"
+	}
+	if got := SystemColours().Red; got != want {
+		t.Errorf("red %q, want %q", got, want)
+	}
+	if (unixColours.For(false) != Palette{}) || unixColours.For(true) != unixColours {
+		t.Error("Palette.For")
+	}
+}
+
+// --pkpass never shows up when the options are printed or encoded.
+func TestPasswordIsNotPrinted(t *testing.T) {
+	o := parse(t, "--pkpass=hunter2", "h")
+	if string(o.PrivateKeyPassword) != "hunter2" {
+		t.Fatalf("password %q", string(o.PrivateKeyPassword))
+	}
+	encoded, err := json.Marshal(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{fmt.Sprintf("%v", *o), fmt.Sprintf("%+v", o), fmt.Sprintf("%#v", *o), fmt.Sprintf("%s %q %x", o.PrivateKeyPassword, o.PrivateKeyPassword, o.PrivateKeyPassword), fmt.Sprint(o.PrivateKeyPassword), string(encoded)} {
+		if strings.Contains(s, "hunter2") || !strings.Contains(s, "[redacted]") {
+			t.Errorf("password shown or not marked: %s", s)
+		}
+	}
+}
+
+// The C scanner refuses --parallel above 1 on Windows; the Go port accepts it on every system (see docs/go-parity.md).
+func TestParallelOnEverySystem(t *testing.T) {
+	if o := parse(t, "--parallel=8", "--targets=hosts.txt"); o.Parallel != 8 {
+		t.Errorf("parallel %d, want 8", o.Parallel)
 	}
 }

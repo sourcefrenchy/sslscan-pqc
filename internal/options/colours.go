@@ -2,7 +2,7 @@ package options
 
 import "runtime"
 
-// Palette is the set of terminal colours of sslscan.h (RESET, COL_RED and friends).
+// Palette is the set of terminal colours of sslscan.h (RESET, COL_RED and friends). The zero Palette has no colours.
 type Palette struct {
 	Reset, Red, Yellow, Blue, Green, Purple, Grey, RedBG string
 }
@@ -13,18 +13,19 @@ var (
 	windowsColours = Palette{"\x1b[0m", "\x1b[91m", "\x1b[93m", "\x1b[1;36m", "\x1b[92m", "\x1b[95m", "\x1b[1;30m", "\x1b[41m"}
 )
 
-// Colours is the palette for this system.
-var Colours = func() Palette {
+// SystemColours returns the palette for this system. On Windows, main also needs a console that shows them (see
+// internal/term); without one it uses the zero Palette, as the C scanner does.
+func SystemColours() Palette {
 	if runtime.GOOS == "windows" {
 		return windowsColours
 	}
 	return unixColours
-}()
+}
 
-// ColoursFor returns Colours, or no colours at all after --no-colour.
-func ColoursFor(colour bool) Palette {
+// For returns p, or no colours at all after --no-colour.
+func (p Palette) For(colour bool) Palette {
 	if colour {
-		return Colours
+		return p
 	}
 	return Palette{}
 }

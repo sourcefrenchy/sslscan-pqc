@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: '1.27.x'
           check-latest: true
@@ -43,17 +43,42 @@ jobs:
         run: go test -tags goport ./...
       - name: cross-compile windows/amd64, darwin/arm64 and linux/amd64
         run: |
+          test "$(go env CGO_ENABLED)" = 0
           for target in windows/amd64 darwin/arm64 linux/amd64; do
             echo "$target"
-            GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o "dist/sslscan-${target%/*}-${target#*/}" ./cmd/sslscan
-            GOOS=${target%/*} GOARCH=${target#*/} go build -tags goport -trimpath -o "dist/sslscan-goport-${target%/*}-${target#*/}" ./cmd/sslscan
+            ext=; [ "${target%/*}" = windows ] && ext=.exe
+            GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o "dist/sslscan-${target%/*}-${target#*/}$ext" ./cmd/sslscan
+            GOOS=${target%/*} GOARCH=${target#*/} go build -tags goport -trimpath -o "dist/sslscan-goport-${target%/*}-${target#*/}$ext" ./cmd/sslscan
           done
           ls -l dist
+      - name: run the binaries built for this system
+        run: |
+          n=$(go env GOOS)-$(go env GOARCH); ext=$(go env GOEXE)
+          if [ ! -e "dist/sslscan-goport-$n$ext" ]; then echo "no binary for $n"; exit 1; fi
+          ./dist/sslscan-goport-$n$ext --version | head -1 | grep -qx 3.0.0-dev
+          ./dist/sslscan-goport-$n$ext --help --no-colour > "$RUNNER_TEMP/help.txt"
+          grep -q -- '--pqc' "$RUNNER_TEMP/help.txt"
+          if grep -q $'\x1b' "$RUNNER_TEMP/help.txt"; then exit 1; fi
+          # Without -tags goport, the scanner must refuse to run.
+          if ./dist/sslscan-$n$ext --version; then exit 1; fi
+          if [ "$n" = linux-amd64 ]; then file dist/sslscan-goport-linux-amd64 | grep -q 'statically linked'; fi
+      - name: vet and compile the tests for the other systems
+        if: runner.os == 'Linux'
+        run: |
+          for os in windows darwin; do
+            GOOS=$os go vet ./...
+            GOOS=$os go vet -tags goport ./...
+            GOOS=$os go test -c -o "$RUNNER_TEMP/" ./...
+            GOOS=$os go test -tags goport -c -o "$RUNNER_TEMP/" ./...
+          done
       - name: staticcheck and govulncheck
         if: runner.os == 'Linux'
         run: |
-          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
-          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags goport ./...
+          GOBIN="$RUNNER_TEMP/bin" go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          for os in linux windows darwin; do
+            GOOS=$os "$RUNNER_TEMP/bin/staticcheck" ./...
+            GOOS=$os "$RUNNER_TEMP/bin/staticcheck" -tags goport ./...
+          done
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   # The black-box tests against the C release build and the Go port; reports, doesn't gate (see docs/go-parity.md).
@@ -64,7 +89,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: '1.27.x'
           check-latest: true
@@ -74,6 +99,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -qq openssh-server libxml2-utils nginx haproxy apache2
           # The --ike-prove and SSH tests need ML-KEM and ML-DSA in Python's cryptography; Ubuntu's package is too old.
+          # Pinned by version, not by hash: an accepted risk, see docs/go-parity.md.
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q 'cryptography==51.0.1'
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
@@ -109,7 +135,10 @@ jobs:
       - name: parity table
         env:
           OPENSSL: /opt/openssl-tool/bin/openssl
-        run: python3 tests/go_parity.py --c ./sslscan --go ./sslscan-go --out docs/go-parity.md --logs go-parity.log
+        # make static adds -static to the C build's version.
+        run: |
+          python3 tests/go_parity.py --c ./sslscan --go ./sslscan-go --out docs/go-parity.md --logs go-parity.log \
+            --c-version "$(git describe --tags --always --dirty=-wip)-static"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

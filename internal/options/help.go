@@ -7,12 +7,12 @@ import (
 	"github.com/sourcefrenchy/sslscan-pqc/v3/internal/pqc"
 )
 
-// Printed by Help and --version; main sets them.
-var (
-	Program = "sslscan" // argv[0]
-	Version = ""        // The scanner's version.
-	Library = ""        // Takes the place of the OpenSSL version that the C scanner prints.
-)
+// Banner is what Help says about the program.
+type Banner struct {
+	Program string // argv[0]
+	Version string // The scanner's version.
+	Library string // Takes the place of the OpenSSL version that the C scanner prints.
+}
 
 const banner = "                   _\n" +
 	"           ___ ___| |___  ___ __ _ _ __\n" +
@@ -20,18 +20,17 @@ const banner = "                   _\n" +
 	"          \\__ \\__ \\ \\__ \\ (_| (_| | | | |\n" +
 	"          |___/___/_|___/\\___\\__,_|_| |_|\n\n"
 
-// Help prints the help text of the C scanner, in colour or not.
-func Help(w io.Writer, colour bool) {
-	c := ColoursFor(colour)
+// Help prints the help text of the C scanner, in the colours of c (the zero Palette for none).
+func Help(w io.Writer, c Palette, b Banner) {
 	blue, green, reset := c.Blue, c.Green, c.Reset
 	p := func(format string, a ...any) { fmt.Fprintf(w, format, a...) }
 	opt := func(name, pad, text string) { p("  %s%s%s%s%s\n", green, name, reset, pad, text) }
 	more := func(text string) { p("                       %s\n", text) }
 
 	p("%s%s%s\n", blue, banner, reset)
-	p("%s\t\t%s\n\t\t%s\n%s\n\n", blue, Version, Library, reset)
+	p("%s\t\t%s\n\t\t%s\n%s\n\n", blue, b.Version, b.Library, reset)
 	p("%sCommand:%s\n", blue, reset)
-	p("  %s%s [options] [host:port | host]%s\n\n", green, Program, reset)
+	p("  %s%s [options] [host:port | host]%s\n\n", green, b.Program, reset)
 	p("%sOptions:%s\n", blue, reset)
 	opt("--targets=<file>", "     ", "A file containing a list of hosts to check.")
 	more("Hosts can  be supplied  with ports (host:port)")
@@ -120,6 +119,6 @@ func Help(w io.Writer, colour bool) {
 	more("has passed), or a finding id; and with --baseline: regressed, removed")
 	p("  %s--help%s               Display the help text you are now reading\n\n", green, reset)
 	p("%sExample:%s\n", blue, reset)
-	p("  %s%s 127.0.0.1%s\n", green, Program, reset)
-	p("  %s%s [::1]%s\n\n", green, Program, reset)
+	p("  %s%s 127.0.0.1%s\n", green, b.Program, reset)
+	p("  %s%s [::1]%s\n\n", green, b.Program, reset)
 }

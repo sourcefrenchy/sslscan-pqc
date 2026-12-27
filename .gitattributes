@@ -1,0 +1,6 @@
+# Go sources and the Go tests' expected output keep LF line endings on every system, also on Windows checkouts with
+# core.autocrlf=true; the tests compare bytes.
+*.go text eol=lf
+go.mod text eol=lf
+go.sum text eol=lf
+internal/**/testdata/** -text

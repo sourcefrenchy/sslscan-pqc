@@ -1,6 +1,9 @@
 package pqc
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Sources of guidance, as pqc.c names them.
 const (
@@ -39,19 +42,26 @@ var policies = []Policy{
 		[]PolicyRule{{"chrome-2027-03-15", "before 15 March 2027", ChromeP256Deadline}}},
 }
 
-// PolicyLookup is pqc_policy_lookup: the policy with this id, or nil.
+// PolicyLookup is pqc_policy_lookup: the policy with this id, or nil. It is a copy, so that changing it (for one host,
+// or in a test) leaves the table, which every --parallel worker reads, as it is.
 func PolicyLookup(id string) *Policy {
 	for i := range policies {
 		if policies[i].ID == id {
-			return &policies[i]
+			return policies[i].clone()
 		}
 	}
 	return nil
 }
 
-// PolicyDefault is pqc_policy_default.
+// PolicyDefault is pqc_policy_default; a copy, as PolicyLookup's.
 func PolicyDefault() *Policy {
-	return &policies[0]
+	return policies[0].clone()
+}
+
+func (p *Policy) clone() *Policy {
+	c := *p
+	c.Rules = slices.Clone(p.Rules)
+	return &c
 }
 
 // PolicyIDs is pqc_policy_ids: the policy ids, comma-separated, for help and error messages.

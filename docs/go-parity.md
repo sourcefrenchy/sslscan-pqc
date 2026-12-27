@@ -195,7 +195,23 @@ A skipped case, or one that did not run, counts as failing.
 <!-- notes: kept when the table is generated again -->
 ## Accepted differences
 
-None yet.  Each one the lead accepts is listed here with its reason.
+Each one the lead accepts is listed here with its reason.  The entries below were proposed in review round 1 and
+wait for the lead's approval.
+
+- **The second line of `--version` and of the `--help` banner** names the Go release (`Go go1.27.4`) where the C
+  scanner names its OpenSSL (`OpenSSL 3.5.10 ...`).  The Go port has no OpenSSL, and the line says what the scanner
+  was built with.  So the `smoke_release.py` check `built with OpenSSL <version>` can never pass for Go; the release
+  smoke test of the Go port needs its own check of this line instead.
+- **`--parallel` above 1 works on Windows.**  The C scanner refuses it there (`ERROR: --parallel is not available
+  on Windows.`, exit code 1) only because it runs each host in a forked process, which Windows doesn't have.  The Go
+  port scans hosts in goroutines on every system, and the design's goal is every feature on every system
+  (`TestParallelOnEverySystem` in `internal/options` records the decision).
+
+## Accepted risks
+
+- The parity job installs Python's `cryptography` pinned by version (`cryptography==51.0.1`), not by hash.  The job
+  has read-only repository access, no secrets, and its artefact is never released; a hash list would have to follow
+  the runner's Python version for `cffi`'s wheels too.
 
 ## Dependencies outside the allowed list
 

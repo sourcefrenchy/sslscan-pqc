@@ -8,6 +8,9 @@ The tests are never changed: the shell script's cases are the values its NAME ta
 trap set before the script is sourced, and a case fails if the script prints "FAILED <name>"; the Python tests are
 loaded with unittest and each test method is a case.  A skipped case, or one that did not run, counts as failing.
 
+Cases that never run the binary under test (NOT_TESTING_GO) are shown as "C only" for Go and count as failing.
+The shell tests need bash 4.4 or later (--bash); an older one is refused unless --allow-old-bash is given.
+
 Only local servers are used, as the tests themselves do.  The exit code is 0 however many cases fail, unless --gate is
 given: then it is 1 if any case that tests/go_parity_gates.json lists for that milestone fails for the Go binary ("*"
 in a milestone's list stands for every case).
@@ -21,9 +24,11 @@ import platform
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -31,6 +36,12 @@ GATES = ROOT / "tests" / "go_parity_gates.json"
 DEFAULT_FILES = ["tests/test_pqc_scan.sh", "tests/test_json_scan.py", "tests/test_fleet.py", "tests/test_parallel.py",
                  "tests/test_fixes_config.py", "tests/smoke_release.py"]
 PASS, FAIL, SKIP, NOT_RUN = "pass", "FAIL", "skipped", "not run"
+C_ONLY = "C only"  # The case never runs the binary under test, so it can't show that the Go port works.
+# Cases that pass without running $SSLSCAN; for Go they count as failing until a Go equivalent exists.
+NOT_TESTING_GO = {
+    "tests/test_fleet.py": {"FleetTest.test_server_that_never_finishes": "runs tests/sslscan_short, a C build with short deadlines"},
+    "tests/smoke_release.py": {"openssl req": "only runs the openssl tool, to make the test certificates"},
+}
 NOTES_BEGIN, NOTES_END = "<!-- notes: kept when the table is generated again -->", "<!-- end of notes -->"
 DEFAULT_NOTES = """## Accepted differences
 
@@ -82,20 +93,39 @@ def run_shell(path, env, timeout, logs):
     return result
 
 
-def run_smoke(path, env, binary, timeout, logs):
-    """tests/smoke_release.py prints "ok" or "FAILED" before each check, and stops at the first that fails."""
+def smoke_checks(path):
+    """The checks that tests/smoke_release.py makes when it gets only a binary and --openssl, in order.  It stops at
+    the first that fails, so the ones after it are listed as not run, and both binaries have the same rows."""
+    text = path.read_text(encoding="utf-8")
+    group = re.search(r'^GROUP = "([^"]+)"', text, re.M).group(1)
+    pinned = re.search(r"^OPENSSL_VERSION *= *(\S+)", (ROOT / "deps.mk").read_text(), re.M).group(1)
+    scan = lambda what: [f"{what}: exit status 0", f"{what}: version in the JSON", f"{what}: {group} proven"]
+    parallel = "" if os.name == "nt" else "--parallel=3"
+    missing = [] if os.name == "nt" else ["says that SSL_CERT_FILE has no CA certificates"]
+    return (["openssl req", "--version is <version>", f"built with OpenSSL {pinned}", "--help"]
+            + scan("system's CA certificates") + ["finds the system's CA certificates", "does not trust an unknown CA"]
+            + scan("--targets") + [f"summary of 3 hosts {parallel}", "--html and --baseline"]
+            + scan("SSL_CERT_FILE") + ["SSL_CERT_FILE is used, and OPENSSL_CONF is not"]
+            + scan("missing SSL_CERT_FILE") + missing + scan("IPv6"))
+
+
+def run_smoke(path, env, version, timeout, logs):
+    """tests/smoke_release.py prints "ok" or "FAILED" before each check, and stops at the first that fails.  It is
+    given the version the binary must print, not the one it prints, so that the version checks can fail."""
     result = Run()
     openssl = env.get("OPENSSL") or shutil.which("openssl", path=env.get("PATH")) or "openssl"
-    version = version_of(binary)
-    command = [sys.executable, str(path), "--openssl", openssl, "--version", version, str(binary)]
+    command = [sys.executable, str(path), "--openssl", openssl, "--version", version, env["SSLSCAN"]]
     out, status = execute(command, env, timeout, logs)
-    failed = False
+    seen = Run()
     for line in out.splitlines():
         if m := re.match(r"^(ok|FAILED) +(.*)$", line):
-            failed |= m.group(1) == "FAILED"
-            # The binary's own version is in a check's name; the same check must have the same name for both binaries.
-            result.add(m.group(2).replace(version, "<version>"), PASS if m.group(1) == "ok" else FAIL)
-    finish(result, status, failed, timeout)
+            # The version is in a check's name; the same check must have the same name for both binaries.
+            seen.add(m.group(2).replace(version, "<version>"), PASS if m.group(1) == "ok" else FAIL)
+    for name in smoke_checks(path):
+        result.add(name, *seen.cases.get(name, (NOT_RUN, "")))
+    for name, (status_, detail) in seen.cases.items():
+        result.add(name, status_, detail)
+    finish(result, status, any(s == FAIL for s, _ in seen.cases.values()), timeout)
     return result
 
 
@@ -123,18 +153,41 @@ def finish(result, status, failed, timeout):
 
 
 def execute(command, env, timeout, logs):
-    """Runs a test file from the top directory, as make check does; returns its standard output and exit status."""
+    """Runs a test file from the top directory, as make check does; returns its standard output and exit status.
+
+    The file runs in a session of its own.  If it takes too long, the whole session is stopped, so that the servers
+    it started don't keep their ports and change the results of the files that run after it."""
+    proc = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            start_new_session=True)
     try:
-        done = subprocess.run(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=timeout, start_new_session=True)
-        out, status = done.stdout, done.returncode
-    except subprocess.TimeoutExpired as e:
-        out, status = e.stdout or b"", "timeout"
+        out, _ = proc.communicate(timeout=timeout)
+        status = proc.returncode
+    except subprocess.TimeoutExpired:
+        stop_session(proc)
+        out, _ = proc.communicate()
+        status = "timeout"
     text = out.decode("utf-8", errors="replace")
     if logs:
         with open(logs, "a", encoding="utf-8") as f:
             f.write(f"$ {' '.join(map(str, command))}\n{text}\n[exit status {status}]\n\n")
     return text, status
+
+
+def stop_session(proc):
+    """Stops every process of proc's session: SIGTERM, then SIGKILL to what is left after a few seconds."""
+    for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 0)):
+        try:
+            os.killpg(proc.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(proc.pid, 0)
+            except (ProcessLookupError, PermissionError):
+                return
+            proc.poll()  # Reaps the leader, which would otherwise stay as a zombie in the group.
+            time.sleep(0.1)
 
 
 def version_of(binary):
@@ -225,13 +278,27 @@ def unittest_main(path, report):
     return 0
 
 
-def run_file(path, binary, timeout, logs):
+def run_file(path, binary, version, timeout, logs):
     env = dict(os.environ, SSLSCAN=str(binary))
     if path.suffix == ".sh":
         return run_shell(path, env, timeout, logs)
     if path.name == "smoke_release.py":
-        return run_smoke(path, env, binary, timeout, logs)
+        return run_smoke(path, env, version, timeout, logs)
     return run_unittest(path, env, timeout, logs)
+
+
+def not_testing_go(f, result):
+    """Marks the cases of file f that never run the Go binary, whatever their result was."""
+    for name, why in NOT_TESTING_GO.get(f, {}).items():
+        if name in result.cases:
+            result.cases[name] = (C_ONLY, why)
+
+
+def expected_versions():
+    """The versions the binaries must print: the C build's comes from git describe, as in the Makefile; the Go one's
+    from cmd/sslscan/main.go."""
+    go = re.search(r'^var version = "([^"]+)"', (ROOT / "cmd" / "sslscan" / "main.go").read_text(), re.M)
+    return git("describe", "--tags", "--always", "--dirty=-wip"), go.group(1) if go else "unknown"
 
 
 def table(files, runs, binaries, notes):
@@ -243,7 +310,8 @@ def table(files, runs, binaries, notes):
         lines.append(f"- {label}: `{binary.relative_to(ROOT) if binary.is_relative_to(ROOT) else binary}`, version `{version_of(binary)}`"
                      if binary else f"- {label}: not run")
     lines += [f"- {what}: {text}" for what, text in environment()]
-    lines += ["", "A skipped case, or one that did not run, counts as failing.", "", "## Summary", "",
+    lines += ["", "A skipped case, or one that did not run, counts as failing.  So does a case shown as \"C only\" for Go: it",
+              "passes without running the binary under test.", "", "## Summary", "",
               "| Test file | Cases | C passing | Go passing |", "|---|---|---|---|"]
     totals = [0, 0, 0]
     count = lambda label, n: n if runs.get(label) else "n/a"
@@ -336,6 +404,10 @@ def main():
     parser.add_argument("--timeout", type=int, default=3600, help="seconds each test file may take (default 3600)")
     parser.add_argument("--logs", type=Path, help="append the output of every test run to this file")
     parser.add_argument("--bash", default=os.environ.get("GOPARITY_BASH", "bash"), help="the bash that runs the shell tests (default: bash)")
+    parser.add_argument("--allow-old-bash", action="store_true", help="run even if --bash is older than 4.4 (many shell cases then fail)")
+    c_version, go_version = expected_versions()
+    parser.add_argument("--c-version", default=c_version, help=f"the version the C binary must print (default: {c_version})")
+    parser.add_argument("--go-version", default=go_version, help=f"the version the Go binary must print (default: {go_version})")
     parser.add_argument("--unittest", help=argparse.SUPPRESS)
     parser.add_argument("--report", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -352,18 +424,24 @@ def main():
     os.environ["GOPARITY_BASH"] = args.bash
     bash = subprocess.run([args.bash, "-c", 'echo "${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"'], capture_output=True, text=True).stdout.split()
     if [int(n) for n in bash or [0, 0]] < [4, 4]:
-        print(f"go_parity: warning: {args.bash} is older than bash 4.4; tests/test_pqc_scan.sh needs a newer one "
-              "(with set -u, an empty array stops it), so many of its cases will fail for both binaries", file=sys.stderr)
+        problem = (f"{args.bash} is older than bash 4.4; tests/test_pqc_scan.sh needs a newer one "
+                   "(with set -u, an empty array stops it), so many of its cases would fail for both binaries")
+        if not args.allow_old_bash:
+            parser.error(problem + "; give --bash, or --allow-old-bash")
+        print(f"go_parity: warning: {problem}", file=sys.stderr)
     if args.logs:
         args.logs.write_text("")
     runs = {}
+    versions = {"C": args.c_version, "Go": args.go_version}
     for label, binary in binaries.items():
         if not binary:
             continue
         runs[label] = {}
         for f in args.files:
             print(f"go_parity: {label}: {f}", file=sys.stderr, flush=True)
-            r = runs[label][f] = run_file(ROOT / f, binary, args.timeout, args.logs)
+            r = runs[label][f] = run_file(ROOT / f, binary, versions[label], args.timeout, args.logs)
+            if label == "Go":
+                not_testing_go(f, r)
             passing = sum(s == PASS for s, _ in r.cases.values())
             print(f"go_parity: {label}: {f}: {passing} of {len(r.cases)} passing", file=sys.stderr, flush=True)
     text = table(args.files, runs, binaries, kept_notes(args.out) if args.out else DEFAULT_NOTES)
