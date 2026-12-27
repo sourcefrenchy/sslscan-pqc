@@ -60,7 +60,8 @@ jobs:
           echo "cb6a1080edd2f71fd0cf785d57df479fe67998aa166151f407cb50e50db8fc62  openssl-4.1.1.tar.gz" | sha256sum -c
           tar xzf openssl-4.1.1.tar.gz
           cd openssl-4.1.1
-          ./Configure --prefix=/opt/openssl4 --libdir=lib shared enable-weak-ssl-ciphers no-tests
+          # The rpath lets its own openssl command find its libraries; the tests use it as a server.
+          ./Configure --prefix=/opt/openssl4 --libdir=lib shared enable-weak-ssl-ciphers no-tests '-Wl,-rpath,/opt/openssl4/lib'
           make -j $(nproc --all)
           make install_sw install_ssldirs
       - name: make check against OpenSSL 4.1.1
