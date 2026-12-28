@@ -485,7 +485,8 @@ def scrub(text):
         path = str(path)
         if len(path) > 3:  # Never a root directory, such as / or C:\.
             for form in (path, path.replace("\\", "/"), path.replace("/", "\\")):
-                text = text.replace(form, shown)
+                # Only where a path starts, so that /tmp is not found inside /private/tmp.
+                text = re.sub(r"(?<![\w/\\.<>~-])" + re.escape(form), lambda m: shown, text)
     return PRIVATE.sub(lambda m: "<tmp>" if m.group(0).startswith(("/tmp", "/var", "/private")) else "~", text)
 
 
