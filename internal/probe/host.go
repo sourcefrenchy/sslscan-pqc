@@ -25,5 +25,5 @@ type Host struct {
 
 // NotPorted reports, where C would run it, a probe that is not ported to Go yet, and marks the host unfinished.
 func NotPorted(h *Host, what string) {
-	// TODO(Task 18)
+	// TODO(Task 21)
 }
