@@ -4,10 +4,12 @@ package baseline
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -607,6 +609,37 @@ func TestPrint(t *testing.T) {
 	}
 }
 
+// failingWriter takes 'room' bytes, then fails.
+type failingWriter struct{ room int }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if len(p) > w.room {
+		n := w.room
+		w.room = 0
+		return n, errors.New("no space left")
+	}
+	w.room -= len(p)
+	return len(p), nil
+}
+
+// Output that can't be written all is an error, wherever it stops.
+func TestPrintFails(t *testing.T) {
+	doc, err := Load(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Compare(doc.Member("results"), parse(t, "[]"))
+	size := len(show(t, r, true))
+	for _, room := range []int{0, 1, 2, size / 2, size - 1} {
+		if err := Print(&failingWriter{room}, r, true); err == nil {
+			t.Errorf("no error with room for %d of %d bytes", room, size)
+		}
+	}
+	if err := Print(&failingWriter{size}, r, true); err != nil {
+		t.Errorf("room for all: %v", err)
+	}
+}
+
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
 	load := func(text, want string) {
@@ -620,8 +653,17 @@ func TestLoad(t *testing.T) {
 			t.Errorf("%s: %v", text, err)
 		}
 	}
-	if doc, err := Load(filepath.Join(dir, "no such file")); doc != nil || err == nil || !strings.Contains(err.Error(), "could not be opened") {
+	// The text is C's strerror(), on Windows too.
+	if doc, err := Load(filepath.Join(dir, "no such file")); doc != nil || err == nil || err.Error() != "could not be opened: No such file or directory" {
 		t.Errorf("missing file: %v", err)
+	}
+	// C's fopen opens a directory on Linux and macOS, and the read fails; on Windows fopen fails.
+	want := "could not be read"
+	if runtime.GOOS == "windows" {
+		want = "could not be opened: Permission denied"
+	}
+	if doc, err := Load(dir); doc != nil || err == nil || err.Error() != want {
+		t.Errorf("directory: %v", err)
 	}
 	load("{'format': 1, 'results': []}", "")
 	load("{'format': 1, 'results': [{'host': 'a', 'port': 1}]}", "")

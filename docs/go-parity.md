@@ -350,6 +350,16 @@ wait for the lead's approval.
   port scans hosts in goroutines on every system, and the design's goal is every feature on every system
   (`TestParallelOnEverySystem` in `internal/options` records the decision).
 
+- **`--summary`, one host with the same finding twice at the same severity but with different actions:** the Go
+  port's "Fix first" entry takes the action of the first one in the document, as the C build does with glibc, whose
+  `qsort` is stable in practice.  `summary.c` sorts with `qsort`, which isn't stable, so the C build on macOS can show
+  the other action.  Only `top_fixes[].action` and its `     -> ...` line differ.  `TestSameFindingTwice` in
+  `internal/summary` records the Go behaviour.
+- **A `--baseline` path that is a directory, on Windows:** the Go port says `could not be opened: Permission denied`,
+  as C does there (its `fopen` fails with `EACCES`).  On Linux and macOS both open the directory and say `could not be
+  read`.  The texts of other errors in opening the file are C's `strerror()` for a missing file and a refused one;
+  any other Windows error keeps the system's own message.
+
 ## Kept as in C, though odd
 
 - **Colours on Windows with STDOUT redirected:** as in C (`sslscan.c`, the console set-up at the start of `main()`),

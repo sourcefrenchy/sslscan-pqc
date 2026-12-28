@@ -4,7 +4,9 @@ package summary
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +151,55 @@ func TestFixes(t *testing.T) {
 	out := show(t, s, false)
 	expect(t, strings.Contains(out, "  1. [FAIL] P-256 CA key (Chrome, 15 March 2027) - 2 hosts\n     -> hard\n     b:443, a:443\n"), out)
 	expect(t, strings.Contains(out, "  3. [FAIL] zz-new - 1 host\n     c:443\n"), out)
+}
+
+// One host with the same finding twice, at the same severity, with two actions: the first in the document gives the
+// action, as glibc's qsort does (docs/go-parity.md).
+func TestSameFindingTwice(t *testing.T) {
+	s := build(t, "["+h("a", with(f("p256-ca", "warn", "'first'")+","+f("p256-ca", "warn", "'second'")))+","+
+		h("b", with(f("leaf-key", "fail", "'one'")+","+f("leaf-key", "fail", "'two'")+","+f("leaf-key", "fail", "'three'")))+"]")
+	fixes := s.Member("top_fixes")
+	expect(t, str(nth(fixes, 0), "id") == "leaf-key" && str(nth(fixes, 0), "action") == "one" && num(nth(fixes, 0), "hosts") == 1, "leaf-key")
+	expect(t, str(nth(fixes, 1), "id") == "p256-ca" && str(nth(fixes, 1), "action") == "first" && num(nth(fixes, 1), "hosts") == 1, "p256-ca")
+	out := show(t, s, false)
+	expect(t, strings.Contains(out, " - 1 host\n     -> one\n     b:443\n") && strings.Contains(out, " - 1 host\n     -> first\n     a:443\n"), out)
+}
+
+// failingWriter takes 'room' bytes, then fails.
+type failingWriter struct{ room int }
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	if len(p) > w.room {
+		n := w.room
+		w.room = 0
+		return n, errors.New("no space left")
+	}
+	w.room -= len(p)
+	return len(p), nil
+}
+
+// Output that can't be written all is an error, wherever it stops.
+func TestPrintFails(t *testing.T) {
+	file, err := os.Open("../../tests/baseline_sample.json") // Made by real scans of servers on localhost.
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := jsontree.Read(file)
+	file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Build(doc.Member("results"))
+	size := len(show(t, s, true))
+	expect(t, nth(s.Member("top_fixes"), 0) != nil, "the sample has fixes")
+	for _, room := range []int{0, 1, 2, size / 2, size - 1} {
+		if err := Print(&failingWriter{room}, s, true); err == nil {
+			t.Errorf("no error with room for %d of %d bytes", room, size)
+		}
+	}
+	if err := Print(&failingWriter{size}, s, true); err != nil {
+		t.Errorf("room for all: %v", err)
+	}
 }
 
 // At most 10 fixes and 5 examples, in an order that doesn't depend on that of the hosts.

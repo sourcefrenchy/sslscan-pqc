@@ -14,6 +14,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,8 +82,16 @@ func flag(object *jsontree.Node, key string) int {
 
 // ---- Loading ----
 
-// strerror is how C's strerror() words an error: Go's text, starting with a capital letter.
+// strerror is how C's strerror() words an error: Go's text, starting with a capital letter. On Linux and macOS Go's
+// text for an errno is libc's in lower case; on Windows it is the system's message, so the common errors take C's
+// wording there.
 func strerror(err error) string {
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "No such file or directory"
+	case runtime.GOOS == "windows" && errors.Is(err, fs.ErrPermission):
+		return "Permission denied"
+	}
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
 		err = pe.Err
@@ -100,6 +109,11 @@ func Load(path string) (*jsontree.Node, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, errors.New("could not be opened: " + strerror(err))
+	}
+	// On Windows a directory opens here, where C's fopen fails with EACCES.
+	if info, err := f.Stat(); runtime.GOOS == "windows" && err == nil && info.IsDir() {
+		f.Close()
+		return nil, errors.New("could not be opened: Permission denied")
 	}
 	doc, err := jsontree.Read(f)
 	f.Close()
