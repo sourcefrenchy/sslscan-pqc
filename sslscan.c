@@ -9927,7 +9927,8 @@ int testSSH(struct sslCheckOptions *options) {
   if (options->gate != NULL) {
     struct pqc_gate gate = *options->gate;
     char why[1024];
-    gate.n_profiles = 0; /* Guidance ids are about TLS. */
+    gate.n_profiles = 0; /* Guidance ids and policy deadlines are about TLS. */
+    gate.overdue = 0;
     if (pqc_gate_check(&gate, report, why, sizeof(why)))
       gateFailed(options, why);
   }

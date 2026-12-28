@@ -1411,8 +1411,11 @@ int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *rep, ch
       append(why, len, f->id, "");
   }
 
-  /* A deadline that has passed counts unless the profile is known to be met: an unknown result is not a pass. */
-  if (gate->overdue && rep->policy != NULL) {
+  /* A deadline that has passed counts unless the profile is known to be met: an unknown result is not a pass.  Nor is
+     a scan too incomplete for the policy to be assessed at all. */
+  if (gate->overdue && rep->policy == NULL)
+    append(why, len, "overdue could not be checked", "");
+  else if (gate->overdue) {
     int overdue = 0;
     for (int i = 0; i < PQC_POLICY_RULES && rep->policy->rules[i].profile; i++) {
       const struct pqc_profile *p = pqc_profile_result(rep, profile_index(rep->policy->rules[i].profile));

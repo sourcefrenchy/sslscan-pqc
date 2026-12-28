@@ -854,6 +854,13 @@ static void test_unanswered(void) {
   CHECK(r.verdict == PQC_INCONCLUSIVE);
   CHECK(severity(&r, "pq-key-exchange") == -1);
   CHECK(r.ncsc.result == PQC_UNKNOWN && r.eu_kex.result == PQC_UNKNOWN && r.nist_kex.result == PQC_UNKNOWN);
+  {
+    struct pqc_gate gate;
+    char why[256], err[128];
+    CHECK(r.policy == NULL); /* Not assessed, so --fail-on=overdue can't pass it. */
+    CHECK(pqc_gate_parse("overdue", &gate, err, sizeof(err)));
+    CHECK(pqc_gate_check(&gate, &r, why, sizeof(why)) && strstr(why, "overdue could not be checked") != NULL);
+  }
 
   f.tls13 = 0; /* The version test could have been dropped too. */
   pqc_assess(&f, &r);
@@ -1149,6 +1156,8 @@ static void test_policy(void) {
   CHECK(pqc_gate_check(&gate, &r, why, sizeof(why)) && strstr(why, "overdue under cnsa2") != NULL);
   r.cnsa2.result = PQC_YES;
   CHECK(!pqc_gate_check(&gate, &r, why, sizeof(why)));
+  r.policy = NULL; /* An inconclusive scan, where the policy could not be assessed, is not a pass either. */
+  CHECK(pqc_gate_check(&gate, &r, why, sizeof(why)) && strstr(why, "overdue could not be checked") != NULL);
 
   f.now = NOW;
   pqc_assess(&f, &r);
