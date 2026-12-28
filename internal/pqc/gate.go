@@ -162,3 +162,48 @@ func ParseGate(spec string) (*Gate, error) {
 func (g *Gate) NeedsPQC() bool {
 	return g.Verdicts != 0 || g.MinSeverity >= 0 || len(g.Profiles) > 0 || len(g.Findings) > 0 || g.Overdue
 }
+
+// Check is pqc_gate_check: whether the report meets a condition, and the conditions met, as a comma-separated list cut
+// to fit C's buffer of GateWhySize bytes. Guidance ids are looked up in the report as in C; callers that check an SSH
+// or IKEv2 report clear Profiles (and Overdue for IKEv2) first, as sslscan.c does.
+func (g *Gate) Check(rep *Report) (bool, string) {
+	why := ""
+	add := func(what, suffix string) {
+		sep := ""
+		if why != "" {
+			sep = ", "
+		}
+		why = cappend(why, GateWhySize, sep, what, suffix)
+	}
+	if rep.Verdict >= 0 && rep.Verdict < 32 && g.Verdicts&(1<<uint(rep.Verdict)) != 0 {
+		add("verdict ", VerdictID(rep.Verdict))
+	}
+
+	for _, id := range g.Profiles {
+		for j := range profiles {
+			if id == profiles[j].id {
+				if p := ProfileResult(rep, j); p.Result != Yes { // An unknown result is not a pass.
+					add(profiles[j].id, " not met")
+				}
+			}
+		}
+	}
+
+	for _, f := range rep.Findings {
+		listed := false
+		for _, id := range g.Findings {
+			listed = listed || f.ID == id
+		}
+		// A listed id fails whenever it is reported as more than a pass: some, such as pq-authentication, are only INFO.
+		if (listed && f.Severity != Pass) || (g.MinSeverity >= 0 && f.Severity >= g.MinSeverity) {
+			add(f.ID, "")
+		} else if g.Overdue && f.Severity == Fail && f.ID == "policy-deadline" {
+			policy := "the policy"
+			if rep.Policy != nil {
+				policy = rep.Policy.ID
+			}
+			add("overdue under ", policy)
+		}
+	}
+	return why != "", why
+}
