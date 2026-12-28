@@ -79,7 +79,8 @@ class JsonTest(unittest.TestCase):
         character must reach neither the XML nor the terminal."""
         name = "a]]><injected/>b\x1b[2Jc\u009b2Jd\u202ee"
         subprocess.run([OPENSSL, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2", "-utf8",
-                        "-subj", "/CN=" + name.replace("/", "\\/"), "-addext", "subjectAltName=DNS:x]]><alt/>.test",
+                        "-subj", "/CN=" + name.replace("/", "\\/"),
+                        "-addext", "subjectAltName=DNS:x]]><alt/>.test," + ",".join(f"DNS:h{i:03}.example.test" for i in range(100)),
                         "-keyout", self.dir / "nasty-key.pem", "-out", self.dir / "nasty-cert.pem"], check=True, capture_output=True)
         port = free_port()
         server = self.serve(port, "-cert", "nasty-cert.pem", "-key", "nasty-key.pem")
@@ -89,10 +90,11 @@ class JsonTest(unittest.TestCase):
             for bad in ("\x1b", "\u009b", "\u202e"):
                 self.assertNotIn(bad, text)
             self.assertIn("Subject:  a]]><injected/>b?[2Jc?2Jd?e", text)
+            self.assertIn("DNS:h099.example.test\n", text)  # The whole list, longer than any fixed buffer.
             root = ET.parse(xml).getroot()
             self.assertEqual([e.tag for e in root.iter() if e.tag in ("injected", "alt")], [])
             self.assertIn("a]]><injected/>b?[2Jc?2Jd?e", [e.text for e in root.iter("subject")])
-            self.assertIn("DNS:x]]><alt/>.test", [e.text for e in root.iter("altnames")])
+            self.assertTrue(any(e.text.startswith("DNS:x]]><alt/>.test, ") for e in root.iter("altnames")))
         finally:
             server.kill()
             server.wait()

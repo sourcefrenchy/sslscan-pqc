@@ -2562,8 +2562,10 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                                                     ASN1_STRING_print(names, X509_EXTENSION_get_data(extension));
                                                 char *data = NULL;
                                                 long n = BIO_get_mem_data(names, &data);
-                                                if (n > 0 && data != NULL)
-                                                    BIO_puts(stdoutBIO, console_text(data, (size_t)n, shown, sizeof(shown)));
+                                                char *all = n > 0 && data != NULL ? malloc((size_t)n + 1) : NULL; /* Never longer than the input. */
+                                                if (all != NULL)
+                                                    BIO_puts(stdoutBIO, console_text(data, (size_t)n, all, (size_t)n + 1));
+                                                free(all);
                                                 BIO_free(names);
                                             }
                                             if (options->xmlOutput)
