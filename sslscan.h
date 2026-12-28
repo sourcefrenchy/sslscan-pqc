@@ -72,6 +72,15 @@
 /* Cipherlist for TLSv1.2 and below that corresponds to all available ciphersuites. */
 #define CIPHERSUITE_LIST_ALL "ALL:COMPLEMENTOFALL"
 
+/* Text inside an XML CDATA section: "]]>" would end it, and most control characters are not allowed in XML, so these
+   write it split and with those characters as '?'.  For anything a server or a user chose. */
+void xml_cdata(FILE *f, const char *text, size_t len);
+void xml_cdata_bio(FILE *f, BIO *mem);
+void xml_cdata_element(FILE *f, const char *open, const char *text, const char *close);
+void xml_error(FILE *f, const char *format, ...) JSON_PRINTF(2, 3);
+/* A copy of text a server chose, safe to show on a terminal: control characters other than tab become '?'. */
+const char *console_text(const char *text, char *buf, size_t len);
+
 // Macros for various outputs
 #define printf(format, ...)         if (!xml_to_stdout) fprintf(stdout, format, ##__VA_ARGS__)
 #define printf_xml(format, ...)     if (options->xmlOutput) fprintf(options->xmlOutput, format, ##__VA_ARGS__)
@@ -80,7 +89,7 @@
 #define printf_error(format, ...) do { \
     fflush(stdout); /* Or it would appear in the middle of a line when both go to one file. */ \
     if (!xml_to_stdout) fprintf(stderr, "%sERROR: " format "%s\n", COL_RED, ##__VA_ARGS__, RESET); \
-    printf_xml("  <error><![CDATA[" format "]]></error>\n", ##__VA_ARGS__); \
+    if (options->xmlOutput) xml_error(options->xmlOutput, format, ##__VA_ARGS__); \
     json_add_format(options->json ? json_get_array(options->json, "errors") : options->jsonErrors, NULL, format, ##__VA_ARGS__); \
   } while (0)
 

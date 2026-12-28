@@ -197,6 +197,56 @@ const SSL_METHOD *TLSv1_2_method(void) { return LEGACY_METHOD(4); }
 #endif
 
 /* Callback set through SSL_set_security_callback() and SSL_CTX_set_security_callback().  Allows all weak algorithms. */
+void xml_cdata(FILE *f, const char *text, size_t len) {
+  for (size_t i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)text[i];
+    if (c == ']' && i + 2 < len && text[i + 1] == ']' && text[i + 2] == '>') {
+      fputs("]]]]><![CDATA[>", f);
+      i += 2;
+    } else if (c < 0x20 && c != '\t' && c != '\n' && c != '\r')
+      fputc('?', f);
+    else
+      fputc(c, f);
+  }
+}
+
+/* What was printed into a memory BIO. */
+void xml_cdata_bio(FILE *f, BIO *mem) {
+  char *data = NULL;
+  long len = BIO_get_mem_data(mem, &data);
+  if (len > 0 && data != NULL)
+    xml_cdata(f, data, (size_t)len);
+}
+
+void xml_cdata_element(FILE *f, const char *open, const char *text, const char *close) {
+  fputs(open, f);
+  xml_cdata(f, text, strlen(text));
+  fputs(close, f);
+}
+
+const char *console_text(const char *text, char *buf, size_t len) {
+  size_t i = 0;
+  for (; text[i] != '\0' && i + 1 < len; i++) {
+    unsigned char c = (unsigned char)text[i];
+    buf[i] = (c < 0x20 && c != '\t') || c == 0x7f ? '?' : (char)c;
+  }
+  buf[i] = '\0';
+  return buf;
+}
+
+void xml_error(FILE *f, const char *format, ...) {
+  char text[2048];
+  va_list args;
+  va_start(args, format);
+  int n = vsnprintf(text, sizeof(text), format, args);
+  va_end(args);
+  if (n < 0)
+    text[0] = '\0';
+  fputs("  <error><![CDATA[", f);
+  xml_cdata(f, text, strlen(text));
+  fputs("]]></error>\n", f);
+}
+
 static int security_callback_allow_all(const SSL *s, const SSL_CTX *ctx, int op, int bits, int nid, void *other, void *ex) {
   return 1;
 }
@@ -2205,6 +2255,7 @@ int checkCertificateProtocol(struct sslCheckOptions *options, const SSL_METHOD *
 // Report certificate weaknesses (key length and signing algorithm)
 int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMethod)
 {
+    char shown[1024]; /* For console_text(). */
     int status = true;
     int socketDescriptor = 0;
     int keyBits;
@@ -2439,7 +2490,7 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                                     subject_name = X509_NAME_oneline(subj, NULL, 0);
                                     subject = subject_name;
                                     printf("Subject:  %s\n", subject);
-                                    printf_xml("   <subject><![CDATA[%s]]></subject>\n", subject);
+                                    if (options->xmlOutput) xml_cdata_element(options->xmlOutput, "   <subject><![CDATA[", subject, "]]></subject>\n");
 
                                 }
                                 else
@@ -2447,8 +2498,8 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                                     e = X509_NAME_get_entry(subj, cnindex);
                                     d = X509_NAME_ENTRY_get_data(e);
                                     subject = (const char *) ASN1_STRING_get0_data(d);
-                                    printf("Subject:  %s\n", subject);
-                                    printf_xml("   <subject><![CDATA[%s]]></subject>\n", subject);
+                                    printf("Subject:  %s\n", console_text(subject, shown, sizeof(shown)));
+                                    if (options->xmlOutput) xml_cdata_element(options->xmlOutput, "   <subject><![CDATA[", subject, "]]></subject>\n");
                                 }
 
                                 // Get certificate altnames if supported
@@ -2462,17 +2513,32 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                                             extension = X509v3_get_ext(X509_get0_extensions(x509Cert),cnindex);
 
                                             printf("Altnames: ");
-                                            if (!X509V3_EXT_print(stdoutBIO, extension, X509_FLAG_COMPAT, 0))
+                                            BIO *names = BIO_new(BIO_s_mem());
+                                            if (names != NULL)
                                             {
-                                                ASN1_STRING_print(stdoutBIO, X509_EXTENSION_get_data(extension));
+                                                if (!X509V3_EXT_print(names, extension, X509_FLAG_COMPAT, 0))
+                                                    ASN1_STRING_print(names, X509_EXTENSION_get_data(extension));
+                                                char *data = NULL;
+                                                long n = BIO_get_mem_data(names, &data);
+                                                for (long k = 0; k < n; k++)
+                                                {
+                                                    unsigned char c = (unsigned char)data[k];
+                                                    BIO_printf(stdoutBIO, "%c", (c < 0x20 && c != '\t') || c == 0x7f ? '?' : c);
+                                                }
+                                                BIO_free(names);
                                             }
                                             if (options->xmlOutput)
                                             {
+                                                BIO *mem = BIO_new(BIO_s_mem());
+                                                if (mem != NULL && !X509V3_EXT_print(mem, extension, X509_FLAG_COMPAT, 0))
+                                                    ASN1_STRING_print(mem, X509_EXTENSION_get_data(extension));
+                                                (void)BIO_flush(fileBIO);
                                                 printf_xml("   <altnames><![CDATA[");
-                                                if (!X509V3_EXT_print(fileBIO, extension, X509_FLAG_COMPAT, 0))
-                                                    ASN1_STRING_print(fileBIO, X509_EXTENSION_get_data(extension));
+                                                if (mem != NULL)
+                                                    xml_cdata_bio(options->xmlOutput, mem);
+                                                printf_xml("]]></altnames>\n");
+                                                BIO_free(mem);
                                             }
-                                            printf_xml("]]></altnames>\n");
                                             printf("\n");
                                         }
                                     }
@@ -2495,7 +2561,7 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                                         self_signed = 1;
                                     }
                                     printf("%sIssuer:   %s%s\n", color, issuer, RESET);
-                                    printf_xml("   <issuer><![CDATA[%s]]></issuer>\n", issuer);
+                                    if (options->xmlOutput) xml_cdata_element(options->xmlOutput, "   <issuer><![CDATA[", issuer, "]]></issuer>\n");
 
                                     if (self_signed) {
                                         printf_xml("   <self-signed>true</self-signed>\n");
@@ -2518,15 +2584,15 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                                             || strcmp(issuer, "*") == 0
                                        )
                                     {
-                                        printf("Issuer:   %s%s%s\n", COL_RED, issuer, RESET);
-                                        printf_xml("   <issuer><![CDATA[%s]]></issuer>\n", issuer);
+                                        printf("Issuer:   %s%s%s\n", COL_RED, console_text(issuer, shown, sizeof(shown)), RESET);
+                                        if (options->xmlOutput) xml_cdata_element(options->xmlOutput, "   <issuer><![CDATA[", issuer, "]]></issuer>\n");
                                         printf_xml("   <self-signed>true</self-signed>\n");
 
                                     }
                                     else
                                     {
-                                        printf("Issuer:   %s\n", issuer);
-                                        printf_xml("   <issuer><![CDATA[%s]]></issuer>\n", issuer);
+                                        printf("Issuer:   %s\n", console_text(issuer, shown, sizeof(shown)));
+                                        if (options->xmlOutput) xml_cdata_element(options->xmlOutput, "   <issuer><![CDATA[", issuer, "]]></issuer>\n");
                                         printf_xml("   <self-signed>false</self-signed>\n");
                                     }
                                 }
@@ -3222,7 +3288,7 @@ int showCertificate(struct sslCheckOptions *options)
                                     {
                                         X509_NAME_oneline(X509_get_issuer_name(x509Cert), buffer, sizeof(buffer) - 1);
                                         printf("    Issuer: %s\n", buffer);
-                                        printf_xml("   <issuer><![CDATA[%s]]></issuer>\n", buffer);
+                                        if (options->xmlOutput) xml_cdata_element(options->xmlOutput, "   <issuer><![CDATA[", buffer, "]]></issuer>\n");
                                     }
 
                                     // Validity...
@@ -3252,7 +3318,7 @@ int showCertificate(struct sslCheckOptions *options)
                                     {
                                         X509_NAME_oneline(X509_get_subject_name(x509Cert), buffer, sizeof(buffer) - 1);
                                         printf("    Subject: %s\n", buffer);
-                                        printf_xml("   <subject><![CDATA[%s]]></subject>\n", buffer);
+                                        if (options->xmlOutput) xml_cdata_element(options->xmlOutput, "   <subject><![CDATA[", buffer, "]]></subject>\n");
                                     }
 
                                     // Public Key Algo...
@@ -3374,9 +3440,14 @@ int showCertificate(struct sslCheckOptions *options)
                                                 }
                                                 if (options->xmlOutput)
                                                 {
-                                                    if (!X509V3_EXT_print(fileBIO, extension, X509_FLAG_COMPAT, 0))
-                                                        ASN1_STRING_print(stdoutBIO, X509_EXTENSION_get_data(extension));
+                                                    BIO *mem = BIO_new(BIO_s_mem());
+                                                    if (mem != NULL && !X509V3_EXT_print(mem, extension, X509_FLAG_COMPAT, 0))
+                                                        ASN1_STRING_print(mem, X509_EXTENSION_get_data(extension));
+                                                    (void)BIO_flush(fileBIO);
+                                                    if (mem != NULL)
+                                                        xml_cdata_bio(options->xmlOutput, mem);
                                                     printf_xml("]]></extension>\n");
+                                                    BIO_free(mem);
                                                 }
                                                 printf("\n");
                                             }

@@ -74,6 +74,28 @@ class JsonTest(unittest.TestCase):
         self.assertNotIn(b"runtime error", p.stderr)
         return p.stdout.decode()
 
+    def test_certificate_text_cannot_break_out(self):
+        """A certificate's names are the server's choice: "]]>" must not end the XML's CDATA sections, and a control
+        character must reach neither the XML nor the terminal."""
+        name = "a]]><injected/>b\x1b[2Jc"
+        subprocess.run([OPENSSL, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "2",
+                        "-subj", "/CN=" + name.replace("/", "\\/"), "-addext", "subjectAltName=DNS:x]]><alt/>.test",
+                        "-keyout", self.dir / "nasty-key.pem", "-out", self.dir / "nasty-cert.pem"], check=True, capture_output=True)
+        port = free_port()
+        server = self.serve(port, "-cert", "nasty-cert.pem", "-key", "nasty-key.pem")
+        try:
+            xml = self.dir / "nasty.xml"
+            text = self.sslscan("--no-colour", "--show-certificate", f"--xml={xml}", f"127.0.0.1:{port}")
+            self.assertNotIn("\x1b", text)
+            self.assertIn("Subject:  a]]><injected/>b?[2Jc", text)
+            root = ET.parse(xml).getroot()
+            self.assertEqual([e.tag for e in root.iter() if e.tag in ("injected", "alt")], [])
+            self.assertIn("a]]><injected/>b?[2Jc", [e.text for e in root.iter("subject")])
+            self.assertIn("DNS:x]]><alt/>.test", [e.text for e in root.iter("altnames")])
+        finally:
+            server.kill()
+            server.wait()
+
     def test_full_scan_matches_xml(self):
         out, xml = self.dir / "out.json", self.dir / "out.xml"
         text = self.sslscan("--show-sigs", "--show-times", "--show-client-cas", "--show-ciphers", f"--json={out}", f"--xml={xml}", f"localhost:{self.port}")

@@ -14,6 +14,7 @@ Changes: The following are a list of changes
 		 > List the SLH-DSA signature algorithms a server accepts in TLSv1.3 (draft-reddy-tls-slhdsa, --show-sigs)
 		 > --fail-on=overdue also fails when a deadline has passed and whether it is met is unknown, or the scan was inconclusive
 		 > Judge an SSH server's post-quantum host keys from the whole list, not the part shown
+		 > A certificate's names can no longer end the XML output's CDATA sections or send control characters to the terminal
 
 Version: 2.2.4-pqc5
 Date   : 15/12/2026
