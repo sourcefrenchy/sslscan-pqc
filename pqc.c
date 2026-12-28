@@ -1409,8 +1409,17 @@ int pqc_gate_check(const struct pqc_gate *gate, const struct pqc_report *rep, ch
     /* A listed id fails whenever it is reported as more than a pass: some, such as pq-authentication, are only INFO. */
     if ((listed && f->severity != PQC_PASS) || (gate->min_severity >= 0 && (int)f->severity >= gate->min_severity))
       append(why, len, f->id, "");
-    else if (gate->overdue && f->severity == PQC_FAIL && strcmp(f->id, "policy-deadline") == 0)
-      append(why, len, "overdue under ", rep->policy ? rep->policy->id : "the policy");
+  }
+
+  /* A deadline that has passed counts unless the profile is known to be met: an unknown result is not a pass. */
+  if (gate->overdue && rep->policy != NULL) {
+    int overdue = 0;
+    for (int i = 0; i < PQC_POLICY_RULES && rep->policy->rules[i].profile; i++) {
+      const struct pqc_profile *p = pqc_profile_result(rep, profile_index(rep->policy->rules[i].profile));
+      overdue |= rep->policy_days[i] <= 0 && p != NULL && p->result != PQC_YES;
+    }
+    if (overdue)
+      append(why, len, "overdue under ", rep->policy->id);
   }
   return why[0] != '\0';
 }
@@ -1644,19 +1653,25 @@ void pqc_ssh_assess(const struct pqc_ssh *ssh, struct pqc_report *rep) {
       p += n + (p[n] == ',');
     }
   }
-  ssh_each(keys != NULL ? keys : ssh->host_keys, ssh_host_key_kind, SSH_PQ_SIG, pq_keys, sizeof(pq_keys), &n_pq_keys);
-  if (pq_key_failed && keys == NULL) /* No memory to filter it: count nothing rather than too much. */
-    n_pq_keys = 0, pq_keys[0] = '\0';
-  free(keys);
+  const char *offered = keys != NULL ? keys : ssh->host_keys;
+  ssh_each(offered, ssh_host_key_kind, SSH_PQ_SIG, pq_keys, sizeof(pq_keys), &n_pq_keys);
   /* Whether every post-quantum host key offered is the one checked, so its result decides.  By name: a server can list
-     one twice. */
+     one twice.  From the whole list, not pq_keys, which is cut short when the names are long. */
   int pq_key_checked = n_pq_keys > 0;
-  for (const char *p = pq_keys; *p;) {
-    size_t n = strcspn(p, " ");
-    if (!is_proved_host_key(p, n))
-      pq_key_checked = 0;
-    p += n + (p[n] == ' ');
+  for (const char *p = offered; *p;) {
+    size_t n = strcspn(p, ",");
+    char name[128];
+    if (n > 0 && n < sizeof(name)) {
+      memcpy(name, p, n);
+      name[n] = '\0';
+      if (ssh_host_key_kind(name) == SSH_PQ_SIG && !is_proved_host_key(p, n))
+        pq_key_checked = 0;
+    }
+    p += n + (p[n] == ',');
   }
+  if (pq_key_failed && keys == NULL) /* No memory to filter it: count nothing rather than too much. */
+    n_pq_keys = 0, pq_keys[0] = '\0', pq_key_checked = 0;
+  free(keys);
   ssh_each(ssh->host_keys, ssh_host_key_kind, SSH_WEAK, weak_keys, sizeof(weak_keys), &n_weak_keys);
   /* Whether any RFC 10042 key exchange left was not tried.  Decided by name, not by count: a server can list a name
      twice. */

@@ -12,6 +12,8 @@ Changes: The following are a list of changes
 		 > Build with OpenSSL 4 (tested with 4.1.1 in CI), and offer OpenSSL 3's 26 signature algorithms and six SLH-DSA ones, as some servers reject more than 32
 		 > Read stapled OCSP responses through OpenSSL's API instead of copies of its private structures
 		 > List the SLH-DSA signature algorithms a server accepts in TLSv1.3 (draft-reddy-tls-slhdsa, --show-sigs)
+		 > --fail-on=overdue also fails when a deadline has passed and whether it is met is unknown
+		 > Judge an SSH server's post-quantum host keys from the whole list, not the part shown
 
 Version: 2.2.4-pqc5
 Date   : 15/12/2026

@@ -1145,6 +1145,10 @@ static void test_policy(void) {
   CHECK(r.verdict == PQC_ACTION_REQUIRED);
   CHECK(pqc_gate_parse("overdue", &gate, err, sizeof(err)) && gate.overdue && pqc_gate_needs_pqc(&gate));
   CHECK(pqc_gate_check(&gate, &r, why, sizeof(why)) && strstr(why, "overdue under cnsa2") != NULL);
+  r.cnsa2.result = PQC_UNKNOWN; /* Past the deadline, an unknown result counts as overdue too. */
+  CHECK(pqc_gate_check(&gate, &r, why, sizeof(why)) && strstr(why, "overdue under cnsa2") != NULL);
+  r.cnsa2.result = PQC_YES;
+  CHECK(!pqc_gate_check(&gate, &r, why, sizeof(why)));
 
   f.now = NOW;
   pqc_assess(&f, &r);
@@ -1408,6 +1412,15 @@ static void test_ssh_host_key_proof(void) {
   strcpy(ssh.host_keys, "ssh-mldsa44-ed25519@openssh.com");
   pqc_ssh_assess(&ssh, &rep);
   CHECK(severity(&rep, "ssh-pq-host-key") == PQC_WARN && find(&rep, "ssh-pq-host-key-unproven") == NULL);
+  /* A list longer than the text shown is judged whole: the checked key named 9 times (more than 256 bytes), then... */
+  ssh.host_keys[0] = '\0';
+  for (int i = 0; i < 9; i++)
+    strcat(ssh.host_keys, i ? ",ssh-mldsa44-ed25519@openssh.com" : "ssh-mldsa44-ed25519@openssh.com");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-host-key") == PQC_WARN); /* ...only it: its result decides, even past the cut. */
+  strcat(ssh.host_keys, ",ssh-mldsa-87");
+  pqc_ssh_assess(&ssh, &rep);
+  CHECK(severity(&rep, "ssh-pq-host-key") == PQC_PASS); /* ...and another one after the cut, which still counts. */
   /* Both names are the same key, so a result for one can't be hidden behind the other. */
   strcpy(ssh.host_keys, "ssh-mldsa44-ed25519@openssh.com,ssh-mldsa44-ed25519");
   CHECK(strcmp(pqc_ssh_proved_host_key(ssh.host_keys), "ssh-mldsa44-ed25519") == 0);
