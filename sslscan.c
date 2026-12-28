@@ -196,17 +196,47 @@ const SSL_METHOD *TLSv1_1_method(void) { return LEGACY_METHOD(3); }
 const SSL_METHOD *TLSv1_2_method(void) { return LEGACY_METHOD(4); }
 #endif
 
-/* Callback set through SSL_set_security_callback() and SSL_CTX_set_security_callback().  Allows all weak algorithms. */
+/* Reads one UTF-8 character of at most len bytes into *cp.  Returns its length, or 0 if the bytes are not valid UTF-8
+   (overlong forms, surrogates and code points past U+10FFFF included). */
+static size_t utf8_next(const unsigned char *s, size_t len, unsigned long *cp) {
+  static const unsigned long min[] = {0, 0, 0x80, 0x800, 0x10000};
+  size_t n = s[0] < 0x80 ? 1 : (s[0] & 0xe0) == 0xc0 ? 2 : (s[0] & 0xf0) == 0xe0 ? 3 : (s[0] & 0xf8) == 0xf0 ? 4 : 0;
+  if (n == 0 || n > len)
+    return 0;
+  unsigned long c = n == 1 ? s[0] : s[0] & (0xff >> (n + 1));
+  for (size_t i = 1; i < n; i++) {
+    if ((s[i] & 0xc0) != 0x80)
+      return 0;
+    c = c << 6 | (s[i] & 0x3f);
+  }
+  if (c < min[n] || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff))
+    return 0;
+  *cp = c;
+  return n;
+}
+
+/* Whether a character a server chose could change what a terminal or a reader shows: control characters (C0 other
+   than tab, DEL, C1), invisible and bidirectional format characters, line and paragraph separators, and the two that
+   are not characters at all. */
+static int unsafe_char(unsigned long c) {
+  return (c < 0x20 && c != '\t') || (c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) ||
+         (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff || c == 0xfffe || c == 0xffff;
+}
+
 void xml_cdata(FILE *f, const char *text, size_t len) {
-  for (size_t i = 0; i < len; i++) {
-    unsigned char c = (unsigned char)text[i];
-    if (c == ']' && i + 2 < len && text[i + 1] == ']' && text[i + 2] == '>') {
-      fputs("]]]]><![CDATA[>", f);
-      i += 2;
-    } else if (c < 0x20 && c != '\t' && c != '\n' && c != '\r')
+  const unsigned char *s = (const unsigned char *)text;
+  for (size_t i = 0; i < len;) {
+    unsigned long c = 0;
+    size_t n = utf8_next(s + i, len - i, &c);
+    if (n == 0) /* Not UTF-8: one '?' per byte. */
+      fputc('?', f), n = 1;
+    else if (c == ']' && i + 2 < len && s[i + 1] == ']' && s[i + 2] == '>')
+      fputs("]]]]><![CDATA[>", f), n = 3;
+    else if (unsafe_char(c) && c != '\n' && c != '\r')
       fputc('?', f);
     else
-      fputc(c, f);
+      fwrite(s + i, 1, n, f);
+    i += n;
   }
 }
 
@@ -224,13 +254,24 @@ void xml_cdata_element(FILE *f, const char *open, const char *text, const char *
   fputs(close, f);
 }
 
-const char *console_text(const char *text, char *buf, size_t len) {
-  size_t i = 0;
-  for (; text[i] != '\0' && i + 1 < len; i++) {
-    unsigned char c = (unsigned char)text[i];
-    buf[i] = (c < 0x20 && c != '\t') || c == 0x7f ? '?' : (char)c;
+const char *console_text(const char *text, size_t len, char *buf, size_t buf_len) {
+  const unsigned char *s = (const unsigned char *)text;
+  size_t used = 0;
+  for (size_t i = 0; i < len && s[i] != '\0';) {
+    unsigned long c = 0;
+    size_t n = utf8_next(s + i, len - i, &c);
+    int safe = n > 0 && !unsafe_char(c);
+    if (n == 0)
+      n = 1;
+    if (used + (safe ? n : 1) >= buf_len)
+      break;
+    if (safe)
+      memcpy(buf + used, s + i, n), used += n;
+    else
+      buf[used++] = '?';
+    i += n;
   }
-  buf[i] = '\0';
+  buf[used] = '\0';
   return buf;
 }
 
@@ -247,6 +288,7 @@ void xml_error(FILE *f, const char *format, ...) {
   fputs("]]></error>\n", f);
 }
 
+/* Callback set through SSL_set_security_callback() and SSL_CTX_set_security_callback().  Allows all weak algorithms. */
 static int security_callback_allow_all(const SSL *s, const SSL_CTX *ctx, int op, int bits, int nid, void *other, void *ex) {
   return 1;
 }
@@ -2498,7 +2540,7 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                                     e = X509_NAME_get_entry(subj, cnindex);
                                     d = X509_NAME_ENTRY_get_data(e);
                                     subject = (const char *) ASN1_STRING_get0_data(d);
-                                    printf("Subject:  %s\n", console_text(subject, shown, sizeof(shown)));
+                                    printf("Subject:  %s\n", console_text(subject, strlen(subject), shown, sizeof(shown)));
                                     if (options->xmlOutput) xml_cdata_element(options->xmlOutput, "   <subject><![CDATA[", subject, "]]></subject>\n");
                                 }
 
@@ -2520,11 +2562,8 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                                                     ASN1_STRING_print(names, X509_EXTENSION_get_data(extension));
                                                 char *data = NULL;
                                                 long n = BIO_get_mem_data(names, &data);
-                                                for (long k = 0; k < n; k++)
-                                                {
-                                                    unsigned char c = (unsigned char)data[k];
-                                                    BIO_printf(stdoutBIO, "%c", (c < 0x20 && c != '\t') || c == 0x7f ? '?' : c);
-                                                }
+                                                if (n > 0 && data != NULL)
+                                                    BIO_puts(stdoutBIO, console_text(data, (size_t)n, shown, sizeof(shown)));
                                                 BIO_free(names);
                                             }
                                             if (options->xmlOutput)
@@ -2584,14 +2623,14 @@ int checkCertificate(struct sslCheckOptions *options, const SSL_METHOD *sslMetho
                                             || strcmp(issuer, "*") == 0
                                        )
                                     {
-                                        printf("Issuer:   %s%s%s\n", COL_RED, console_text(issuer, shown, sizeof(shown)), RESET);
+                                        printf("Issuer:   %s%s%s\n", COL_RED, console_text(issuer, strlen(issuer), shown, sizeof(shown)), RESET);
                                         if (options->xmlOutput) xml_cdata_element(options->xmlOutput, "   <issuer><![CDATA[", issuer, "]]></issuer>\n");
                                         printf_xml("   <self-signed>true</self-signed>\n");
 
                                     }
                                     else
                                     {
-                                        printf("Issuer:   %s\n", console_text(issuer, shown, sizeof(shown)));
+                                        printf("Issuer:   %s\n", console_text(issuer, strlen(issuer), shown, sizeof(shown)));
                                         if (options->xmlOutput) xml_cdata_element(options->xmlOutput, "   <issuer><![CDATA[", issuer, "]]></issuer>\n");
                                         printf_xml("   <self-signed>false</self-signed>\n");
                                     }

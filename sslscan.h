@@ -72,14 +72,15 @@
 /* Cipherlist for TLSv1.2 and below that corresponds to all available ciphersuites. */
 #define CIPHERSUITE_LIST_ALL "ALL:COMPLEMENTOFALL"
 
-/* Text inside an XML CDATA section: "]]>" would end it, and most control characters are not allowed in XML, so these
-   write it split and with those characters as '?'.  For anything a server or a user chose. */
+/* Text inside an XML CDATA section: "]]>" would end it, and XML allows neither most control characters nor bytes that
+   are not UTF-8, so these write it split, with those as '?'.  For anything a server or a user chose. */
 void xml_cdata(FILE *f, const char *text, size_t len);
 void xml_cdata_bio(FILE *f, BIO *mem);
 void xml_cdata_element(FILE *f, const char *open, const char *text, const char *close);
 void xml_error(FILE *f, const char *format, ...) JSON_PRINTF(2, 3);
-/* A copy of text a server chose, safe to show on a terminal: control characters other than tab become '?'. */
-const char *console_text(const char *text, char *buf, size_t len);
+/* A copy of at most len bytes of text a server chose, safe to show on a terminal: control and format characters other
+   than tab, and bytes that are not UTF-8, become '?'.  Cut to fit buf. */
+const char *console_text(const char *text, size_t len, char *buf, size_t buf_len);
 
 // Macros for various outputs
 #define printf(format, ...)         if (!xml_to_stdout) fprintf(stdout, format, ##__VA_ARGS__)
