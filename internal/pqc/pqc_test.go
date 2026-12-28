@@ -912,6 +912,13 @@ func TestUnanswered(t *testing.T) {
 	check(t, r.Verdict == Inconclusive, "inconclusive")
 	check(t, severity(r, "pq-key-exchange") == -1, "no pq-key-exchange")
 	check(t, r.NCSC.Result == Unknown && r.EUKex.Result == Unknown && r.NISTKex.Result == Unknown, "unknown profiles")
+	check(t, r.Policy == nil, "no policy when inconclusive") // Not assessed, so --fail-on=overdue can't pass it.
+	if g, err := ParseGate("overdue"); err != nil {
+		t.Fatal(err)
+	} else {
+		failed, why := g.Check(r)
+		check(t, failed && strings.Contains(why, "overdue could not be checked"), "inconclusive is not a pass: "+why)
+	}
 
 	f.TLS13 = false // The version test could have been dropped too.
 	r = Assess(&f)
@@ -1186,6 +1193,9 @@ func TestPolicyDeadlines(t *testing.T) {
 	r.CNSA2.Result = Yes
 	failed, _ = g.Check(r)
 	check(t, !failed, "met past the deadline")
+	r.Policy = nil // An inconclusive scan, where the policy could not be assessed, is not a pass either.
+	failed, why = g.Check(r)
+	check(t, failed && strings.Contains(why, "overdue could not be checked"), "no policy: "+why)
 
 	f.Now = testNow
 	failed, _ = g.Check(Assess(&f))

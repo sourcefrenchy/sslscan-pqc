@@ -357,7 +357,7 @@ func TestHostile(t *testing.T) {
 	checkConfig(t, SSH(OPENSSH10, CURVE+","+CURVE+","+CURVE, ED25519, NO_PQ+","+NO_PQ), "OpenSSH", "ssh-pq-key-exchange", "KexAlgorithms mlkem768x25519-sha256,curve25519-sha256\n")
 
 	// Print may get a report from a file.
-	host := parse(t, `{"fixes": [1, null, {}, {"software": 5, "config": "x"}, {"software": "a\u001b[2J", "config": "one\ntwo\u001b[2J\n\nend", "findings": [7, "\u009b"], "file": [], "check": "‮"}]}`)
+	host := parse(t, `{"fixes": [1, null, {}, {"software": 5, "config": "x"}, {"software": "a\u001b[2J", "config": "one\ntwo\u001b[2J\n\nend", "findings": [7, "\u009b"], "file": [], "check": "\u202e"}]}`)
 	expect(t, !strings.Contains(printed(host, false), "\x1b"), "no escape printed")
 	expect(t, strings.Contains(printed(host, false), "\n    one\n    two\\u001b[2J\n    \n    end\n"), "config lines printed one by one")
 }

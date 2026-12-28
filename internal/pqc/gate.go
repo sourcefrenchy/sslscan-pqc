@@ -165,7 +165,7 @@ func (g *Gate) NeedsPQC() bool {
 
 // Check is pqc_gate_check: whether the report meets a condition, and the conditions met, as a comma-separated list cut
 // to fit C's buffer of GateWhySize bytes. Guidance ids are looked up in the report as in C; callers that check an SSH
-// or IKEv2 report clear Profiles (and Overdue for IKEv2) first, as sslscan.c does.
+// or IKEv2 report clear Profiles and Overdue first, as sslscan.c does.
 func (g *Gate) Check(rep *Report) (bool, string) {
 	why := ""
 	add := func(what, suffix string) {
@@ -200,8 +200,11 @@ func (g *Gate) Check(rep *Report) (bool, string) {
 		}
 	}
 
-	// A deadline that has passed counts unless the profile is known to be met: an unknown result is not a pass.
-	if g.Overdue && rep.Policy != nil {
+	// A deadline that has passed counts unless the profile is known to be met: an unknown result is not a pass.  Nor is
+	// a scan too incomplete for the policy to be assessed at all.
+	if g.Overdue && rep.Policy == nil {
+		add("overdue could not be checked", "")
+	} else if g.Overdue {
 		overdue := false
 		for i, r := range rep.Policy.Rules {
 			if i >= PolicyRules || r.Profile == "" {
