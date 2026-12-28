@@ -197,12 +197,21 @@ func (g *Gate) Check(rep *Report) (bool, string) {
 		// A listed id fails whenever it is reported as more than a pass: some, such as pq-authentication, are only INFO.
 		if (listed && f.Severity != Pass) || (g.MinSeverity >= 0 && f.Severity >= g.MinSeverity) {
 			add(f.ID, "")
-		} else if g.Overdue && f.Severity == Fail && f.ID == "policy-deadline" {
-			policy := "the policy"
-			if rep.Policy != nil {
-				policy = rep.Policy.ID
+		}
+	}
+
+	// A deadline that has passed counts unless the profile is known to be met: an unknown result is not a pass.
+	if g.Overdue && rep.Policy != nil {
+		overdue := false
+		for i, r := range rep.Policy.Rules {
+			if i >= PolicyRules || r.Profile == "" {
+				break
 			}
-			add("overdue under ", policy)
+			p := ProfileResult(rep, profileIndex(r.Profile))
+			overdue = overdue || (rep.PolicyDays[i] <= 0 && p != nil && p.Result != Yes)
+		}
+		if overdue {
+			add("overdue under ", rep.Policy.ID)
 		}
 	}
 	return why != "", why

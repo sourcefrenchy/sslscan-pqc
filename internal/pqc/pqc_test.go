@@ -1180,6 +1180,12 @@ func TestPolicyDeadlines(t *testing.T) {
 	check(t, err == nil && g.Overdue && g.NeedsPQC(), "overdue gate")
 	failed, why := g.Check(r)
 	check(t, failed && strings.Contains(why, "overdue under cnsa2"), "overdue under cnsa2: "+why)
+	r.CNSA2.Result = Unknown // Past the deadline, an unknown result counts as overdue too.
+	failed, why = g.Check(r)
+	check(t, failed && strings.Contains(why, "overdue under cnsa2"), "unknown overdue: "+why)
+	r.CNSA2.Result = Yes
+	failed, _ = g.Check(r)
+	check(t, !failed, "met past the deadline")
 
 	f.Now = testNow
 	failed, _ = g.Check(Assess(&f))
@@ -1449,6 +1455,13 @@ func TestSSHHostKeyProof(t *testing.T) {
 	ssh.HostKeys = "ssh-mldsa44-ed25519@openssh.com"
 	rep = SSHAssess(&ssh)
 	check(t, severity(rep, "ssh-pq-host-key") == int(Warn) && find(rep, "ssh-pq-host-key-unproven") == nil, "once")
+	// A list longer than the text shown is judged whole: the checked key named 9 times (more than 256 bytes), then...
+	ssh.HostKeys = strings.TrimSuffix(strings.Repeat("ssh-mldsa44-ed25519@openssh.com,", 9), ",")
+	rep = SSHAssess(&ssh)
+	check(t, severity(rep, "ssh-pq-host-key") == int(Warn), "only the checked key, past the cut")
+	ssh.HostKeys += ",ssh-mldsa-87"
+	rep = SSHAssess(&ssh)
+	check(t, severity(rep, "ssh-pq-host-key") == int(Pass), "another key after the cut")
 	// Both names are the same key, so a result for one can't be hidden behind the other.
 	ssh.HostKeys = "ssh-mldsa44-ed25519@openssh.com,ssh-mldsa44-ed25519"
 	check(t, SSHProvedHostKey(ssh.HostKeys) == "ssh-mldsa44-ed25519", "current name first")

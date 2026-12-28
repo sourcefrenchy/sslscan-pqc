@@ -348,10 +348,10 @@ func SSHAssess(ssh *SSH) *Report {
 	}
 	pqKeys, nPQKeys := sshEach(keys, sshHostKeyKind, sshPQSig, 256)
 	// Whether every post-quantum host key offered is the one checked, so its result decides. By name: a server can list
-	// one twice.
+	// one twice. From the whole list, not pqKeys, which is cut short when the names are long.
 	pqKeyChecked := nPQKeys > 0
-	split(pqKeys, ' ', func(name string) {
-		if !isProvedHostKey(name) {
+	split(keys, ',', func(name string) {
+		if len(name) > 0 && len(name) < 128 && sshHostKeyKind(name) == sshPQSig && !isProvedHostKey(name) {
 			pqKeyChecked = false
 		}
 	})
