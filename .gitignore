@@ -32,6 +32,7 @@ zlib/
 tests/test_pqc
 tests/test_json
 tests/test_export
+tests/export_rewrite
 tests/test_baseline
 tests/test_summary
 tests/test_report

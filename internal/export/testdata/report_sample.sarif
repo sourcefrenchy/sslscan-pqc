@@ -1,0 +1,708 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "sslscan",
+          "version": "test",
+          "informationUri": "https://github.com/sourcefrenchy/sslscan-pqc",
+          "rules": [
+            {
+              "id": "obsolete-key-exchange",
+              "shortDescription": {
+                "text": "RSA or DHE key exchange on TLSv1.2"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "tls"
+                ]
+              }
+            },
+            {
+              "id": "weak-groups",
+              "shortDescription": {
+                "text": "Weak key exchange groups accepted"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "tls"
+                ]
+              }
+            },
+            {
+              "id": "p256-ca",
+              "shortDescription": {
+                "text": "P-256 CA key (Chrome, 15 March 2027)"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "tls"
+                ]
+              }
+            },
+            {
+              "id": "leaf-key",
+              "shortDescription": {
+                "text": "Server key below the CNSA 1.0 baseline"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "tls"
+                ]
+              }
+            },
+            {
+              "id": "pq-key-exchange",
+              "shortDescription": {
+                "text": "No post-quantum key exchange for browsers"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "tls"
+                ]
+              }
+            },
+            {
+              "id": "tls12-p384",
+              "shortDescription": {
+                "text": "TLSv1.2 does not prefer P-384"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "tls"
+                ]
+              }
+            },
+            {
+              "id": "chain-invalid",
+              "shortDescription": {
+                "text": "Certificate chain does not verify"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "tls"
+                ]
+              }
+            },
+            {
+              "id": "pq-auth-only",
+              "shortDescription": {
+                "text": "Only ML-DSA certificates, so browsers are refused"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "tls"
+                ]
+              }
+            },
+            {
+              "id": "tls13",
+              "shortDescription": {
+                "text": "TLSv1.3 not enabled"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "tls"
+                ]
+              }
+            },
+            {
+              "id": "ssh-weak-key-exchange",
+              "shortDescription": {
+                "text": "SSH key exchange with SHA-1 or a small group"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "ssh"
+                ]
+              }
+            },
+            {
+              "id": "ssh-pq-key-exchange",
+              "shortDescription": {
+                "text": "No standard post-quantum SSH key exchange"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "ssh"
+                ]
+              }
+            },
+            {
+              "id": "ssh-weak-host-key",
+              "shortDescription": {
+                "text": "SSH host keys with SHA-1 or DSA"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "ssh"
+                ]
+              }
+            },
+            {
+              "id": "ssh-pq-kex-unproven",
+              "shortDescription": {
+                "text": "SSH post-quantum key exchange offered, but no exchange completes"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "ssh"
+                ]
+              }
+            },
+            {
+              "id": "ike-pq-key-exchange",
+              "shortDescription": {
+                "text": "No post-quantum IKEv2 key exchange"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "ike"
+                ]
+              }
+            },
+            {
+              "id": "incomplete",
+              "shortDescription": {
+                "text": "Some tests got no answer"
+              },
+              "properties": {
+                "tags": [
+                  "security",
+                  "post-quantum",
+                  "tls"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "obsolete-key-exchange",
+          "level": "warning",
+          "message": {
+            "text": "www.example.com:443: TLSv1.2 accepts key exchange that is now forbidden: RSA (one stolen or broken key decrypts all recorded sessions) DHE. Fix: Limit TLSv1.2 to ECDHE cipher suites. [RFC 10015]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://www.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "www.example.com:443 obsolete-key-exchange"
+          }
+        },
+        {
+          "ruleId": "weak-groups",
+          "level": "warning",
+          "message": {
+            "text": "www.example.com:443: Classical key exchange outside CNSA 1.0 is accepted: x25519 secp256r1 x448 ffdhe2048 secp256r1 (TLSv1.2). Fix: Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility. [NSA PP-26-4956, action 2]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://www.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "www.example.com:443 weak-groups"
+          }
+        },
+        {
+          "ruleId": "p256-ca",
+          "level": "error",
+          "message": {
+            "text": "www.example.com:443: A CA key in the chain is P-256: Example Issuing CA 2. Chrome stops trusting such chains on 15 March 2027. Fix: Ask your CA for a chain with RSA or P-384 CA keys, and renew before the date. [Chrome Security, 3 Dec 2026]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://www.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "www.example.com:443 p256-ca"
+          }
+        },
+        {
+          "ruleId": "leaf-key",
+          "level": "warning",
+          "message": {
+            "text": "www.example.com:443: The server's own key is RSA 2048, below the CNSA 1.0 baseline. Fix: At the next renewal use a P-384 or RSA-3072 key. This is an interim step, not a post-quantum one. [NSA PP-26-4956, action 4]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://www.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "www.example.com:443 leaf-key"
+          }
+        },
+        {
+          "ruleId": "pq-key-exchange",
+          "level": "error",
+          "message": {
+            "text": "shop.example.com:443: No standard post-quantum key exchange: recorded traffic is exposed to 'harvest now, decrypt later'. Fix: Enable X25519MLKEM768. This is the most urgent fix. OpenSSL 3.5 or later does so by default; if you set a group list yourself, add it there. [NSA PP-26-4956, action 2]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://shop.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "shop.example.com:443 pq-key-exchange"
+          }
+        },
+        {
+          "ruleId": "weak-groups",
+          "level": "warning",
+          "message": {
+            "text": "shop.example.com:443: Classical key exchange outside CNSA 1.0 is accepted: x25519 secp256r1 x25519 (TLSv1.2) secp256r1 (TLSv1.2). Fix: Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility. [NSA PP-26-4956, action 2]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://shop.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "shop.example.com:443 weak-groups"
+          }
+        },
+        {
+          "ruleId": "tls12-p384",
+          "level": "warning",
+          "message": {
+            "text": "shop.example.com:443: TLSv1.2 uses x25519 even for clients that prefer P-384. Fix: Enable P-384 for key exchange and put it ahead of X25519 and P-256. This is an interim step for clients that can't use TLSv1.3. [Mozilla, 3 Dec 2026]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://shop.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "shop.example.com:443 tls12-p384"
+          }
+        },
+        {
+          "ruleId": "chain-invalid",
+          "level": "warning",
+          "message": {
+            "text": "shop.example.com:443: The certificate chain for browsers does not verify: self-signed certificate. Fix: Clients that check certificates will refuse to connect. Renew or reissue the certificate that fails."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://shop.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "shop.example.com:443 chain-invalid"
+          }
+        },
+        {
+          "ruleId": "leaf-key",
+          "level": "warning",
+          "message": {
+            "text": "shop.example.com:443: The server's own key is EC P-256, below the CNSA 1.0 baseline. Fix: At the next renewal use a P-384 or RSA-3072 key. This is an interim step, not a post-quantum one. [NSA PP-26-4956, action 4]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://shop.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "shop.example.com:443 leaf-key"
+          }
+        },
+        {
+          "ruleId": "pq-auth-only",
+          "level": "warning",
+          "message": {
+            "text": "internal-api.example.com:8443: Only clients that offer ML-DSA signatures can connect, so browsers are refused. Their key exchange would be accepted. Fix: If browsers or other clients without ML-DSA must connect, also serve an RSA or ECDSA certificate; the server picks one by what the client offers. Otherwise check that every client supports ML-DSA."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://internal-api.example.com:8443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "internal-api.example.com:8443 pq-auth-only"
+          }
+        },
+        {
+          "ruleId": "weak-groups",
+          "level": "warning",
+          "message": {
+            "text": "internal-api.example.com:8443: Classical key exchange outside CNSA 1.0 is accepted: x25519 secp256r1 x448 ffdhe2048. Fix: Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility. [NSA PP-26-4956, action 2]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://internal-api.example.com:8443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "internal-api.example.com:8443 weak-groups"
+          }
+        },
+        {
+          "ruleId": "chain-invalid",
+          "level": "warning",
+          "message": {
+            "text": "internal-api.example.com:8443: The certificate chain for ML-DSA clients does not verify: self-signed certificate. Fix: Clients that check certificates will refuse to connect. Renew or reissue the certificate that fails."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://internal-api.example.com:8443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "internal-api.example.com:8443 chain-invalid"
+          }
+        },
+        {
+          "ruleId": "tls13",
+          "level": "error",
+          "message": {
+            "text": "legacy.example.com:443: TLSv1.3 is not available. Fix: Enable TLSv1.3. It is the only version that supports post-quantum key exchange. [NSA PP-26-4956, action 2]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://legacy.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "legacy.example.com:443 tls13"
+          }
+        },
+        {
+          "ruleId": "obsolete-key-exchange",
+          "level": "warning",
+          "message": {
+            "text": "legacy.example.com:443: TLSv1.2 accepts key exchange that is now forbidden: RSA (one stolen or broken key decrypts all recorded sessions) DHE. Fix: Limit TLSv1.2 to ECDHE cipher suites. [RFC 10015]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://legacy.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "legacy.example.com:443 obsolete-key-exchange"
+          }
+        },
+        {
+          "ruleId": "weak-groups",
+          "level": "warning",
+          "message": {
+            "text": "legacy.example.com:443: Classical key exchange outside CNSA 1.0 is accepted: secp256r1 (TLSv1.2). Fix: Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility. [NSA PP-26-4956, action 2]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://legacy.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "legacy.example.com:443 weak-groups"
+          }
+        },
+        {
+          "ruleId": "leaf-key",
+          "level": "warning",
+          "message": {
+            "text": "legacy.example.com:443: The server's own key is RSA 2048, below the CNSA 1.0 baseline. Fix: At the next renewal use a P-384 or RSA-3072 key. This is an interim step, not a post-quantum one. [NSA PP-26-4956, action 4]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://legacy.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "legacy.example.com:443 leaf-key"
+          }
+        },
+        {
+          "ruleId": "ssh-weak-key-exchange",
+          "level": "warning",
+          "message": {
+            "text": "git.example.com:22: Key exchange with SHA-1 or a 1024-bit group is offered: diffie-hellman-group14-sha1. Fix: Remove these from KexAlgorithms. [RFC 9142]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ssh://git.example.com:22"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "git.example.com:22 ssh-weak-key-exchange"
+          }
+        },
+        {
+          "ruleId": "ssh-pq-key-exchange",
+          "level": "error",
+          "message": {
+            "text": "build.example.com:22: No post-quantum key exchange: recorded sessions are exposed to 'harvest now, decrypt later'. Fix: Enable mlkem768x25519-sha256. OpenSSH 9.9 or later supports it and 10.0 makes it the default; if you set KexAlgorithms yourself, add it there. [NSA PP-26-4956, action 2]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ssh://build.example.com:22"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "build.example.com:22 ssh-pq-key-exchange"
+          }
+        },
+        {
+          "ruleId": "ssh-weak-host-key",
+          "level": "warning",
+          "message": {
+            "text": "build.example.com:22: Host key algorithms with SHA-1 or DSA are offered: ssh-rsa. Fix: Remove these from HostKeyAlgorithms; use ssh-ed25519 or rsa-sha2-512. [RFC 8332; RFC 9142]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ssh://build.example.com:22"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "build.example.com:22 ssh-weak-host-key"
+          }
+        },
+        {
+          "ruleId": "ssh-pq-kex-unproven",
+          "level": "error",
+          "message": {
+            "text": "backup.example.com:2222: mlkem768x25519-sha256 is offered, but no exchange with it completes, while a classical one does (the host key's signature doesn't match the exchange). Fix: Check the SSH server and anything in front of it: clients that choose it can't connect, and it is not counted here. [RFC 10042]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ssh://backup.example.com:2222"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "backup.example.com:2222 ssh-pq-kex-unproven"
+          }
+        },
+        {
+          "ruleId": "ssh-pq-key-exchange",
+          "level": "error",
+          "message": {
+            "text": "backup.example.com:2222: No post-quantum key exchange: recorded sessions are exposed to 'harvest now, decrypt later'. Fix: Enable mlkem768x25519-sha256. OpenSSH 9.9 or later supports it and 10.0 makes it the default; if you set KexAlgorithms yourself, add it there. [NSA PP-26-4956, action 2]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ssh://backup.example.com:2222"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "backup.example.com:2222 ssh-pq-key-exchange"
+          }
+        },
+        {
+          "ruleId": "ike-pq-key-exchange",
+          "level": "error",
+          "message": {
+            "text": "vpn2.example.com:500: No ML-KEM key exchange: IPsec keys agreed today are exposed to 'harvest now, decrypt later'. The responder doesn't announce IKE_INTERMEDIATE, which additional key exchanges need. Fix: Add ML-KEM as an additional key exchange (RFC 9370). With strongSwan 6 or later, for example: proposals = aes256gcm16-prfsha384-x25519-ke1_mlkem768. [draft-ietf-ipsecme-ikev2-mlkem; RFC 9370; NSA PP-26-4956, action 2]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "ike://vpn2.example.com:500"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "vpn2.example.com:500 ike-pq-key-exchange"
+          }
+        },
+        {
+          "ruleId": "pq-auth-only",
+          "level": "warning",
+          "message": {
+            "text": "pilot.example.com:8443: Only clients that offer ML-DSA signatures can connect, so browsers are refused. Their key exchange would be accepted. Fix: If browsers or other clients without ML-DSA must connect, also serve an RSA or ECDSA certificate; the server picks one by what the client offers. Otherwise check that every client supports ML-DSA."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://pilot.example.com:8443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "pilot.example.com:8443 pq-auth-only"
+          }
+        },
+        {
+          "ruleId": "weak-groups",
+          "level": "warning",
+          "message": {
+            "text": "pilot.example.com:8443: Classical key exchange outside CNSA 1.0 is accepted: x25519 secp256r1 x448 ffdhe2048. Fix: Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility. [NSA PP-26-4956, action 2]"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://pilot.example.com:8443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "pilot.example.com:8443 weak-groups"
+          }
+        },
+        {
+          "ruleId": "chain-invalid",
+          "level": "warning",
+          "message": {
+            "text": "pilot.example.com:8443: The certificate chain for ML-DSA clients does not verify: self-signed certificate. Fix: Clients that check certificates will refuse to connect. Renew or reissue the certificate that fails."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://pilot.example.com:8443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "pilot.example.com:8443 chain-invalid"
+          }
+        },
+        {
+          "ruleId": "incomplete",
+          "level": "warning",
+          "message": {
+            "text": "slow.example.com:443: 3 tests got no answer, even when repeated. Fix: Scan again with --sleep=500."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "https://slow.example.com:443/"
+                }
+              }
+            }
+          ],
+          "partialFingerprints": {
+            "endpointFinding/v1": "slow.example.com:443 incomplete"
+          }
+        }
+      ]
+    }
+  ]
+}

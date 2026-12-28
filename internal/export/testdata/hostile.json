@@ -1,0 +1,778 @@
+{
+ "results": [
+  {
+   "host": "2001:db8::1",
+   "port": 443,
+   "sni": "sni.example",
+   "connected": true,
+   "protocols": {
+    "SSLv2": true,
+    "SSLv3": true,
+    "TLSv1.0": false,
+    "TLSv1.2": true,
+    "TLSv1.3": true,
+    "TLSv9": true,
+    "": true,
+    "odd": "yes"
+   },
+   "ciphers": [
+    {
+     "protocol": "TLSv1.3",
+     "status": "preferred",
+     "name": "TLS_AES_256_GCM_SHA384",
+     "id": "0x1302"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "status": "accepted",
+     "name": "TLS_AES_128_GCM_SHA256",
+     "id": "0x1301"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "status": "rejected",
+     "name": "TLS_CHACHA20_POLY1305_SHA256",
+     "id": "0x1303"
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "ECDHE-RSA-AES128-SHA",
+     "id": "0xc013a"
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "NOID"
+    },
+    {
+     "protocol": "TLSv1.2",
+     "status": "accepted",
+     "name": "Z\u00e9",
+     "id": "0x\u00e9"
+    },
+    {
+     "protocol": "SSLv3",
+     "status": "accepted",
+     "name": "RC4-MD5",
+     "id": "0x0004"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "status": "accepted"
+    }
+   ],
+   "groups": [
+    {
+     "protocol": "TLSv1.3",
+     "name": "x25519 (ECDH)",
+     "bits": 128
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "X25519MLKEM768"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "SecP256r1MLKEM768"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "SecP384r1MLKEM1024"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "curveSM2MLKEM768"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "MLKEM512"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "MLKEM1024"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "MLKEMfoo"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "fooX448MLKEM768"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "X25519Kyber768Draft00"
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "secp256r1 (NIST P-256)",
+     "bits": 4294967424
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "ffdhe2048",
+     "bits": -5
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "ffdhe3072"
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "brainpool",
+     "bits": 256
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1 tail"
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2"
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqr"
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqs"
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+    }
+   ],
+   "signature_algorithms": [
+    {
+     "protocol": "TLSv1.3",
+     "name": "ANY"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "mldsa65"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "mldsa44_ecdsa_secp256r1_sha256"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "SLH-DSA-SHA2-256f"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "SLH-DSA-SHA2-999"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "rsa_pss_rsae_sha256"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "MLDSA87"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "ML-DSA-99"
+    },
+    {
+     "protocol": "TLSv1.3",
+     "name": "mystery"
+    },
+    {
+     "protocol": "TLSv1.2",
+     "name": "dsa_sha1"
+    }
+   ],
+   "certificates": [
+    {
+     "subject": "leaf",
+     "issuer": "ca",
+     "not_before": "a",
+     "not_after": "b",
+     "signature_algorithm": "sha256WithRSAEncryption",
+     "key": {
+      "type": "RSA",
+      "bits": 4294969344
+     }
+    },
+    {
+     "subject": "leaf",
+     "issuer": "ca",
+     "signature_algorithm": "sha256WithRSAEncryption",
+     "key": {
+      "type": "RSA",
+      "bits": 2048
+     }
+    },
+    {
+     "subject": "leaf",
+     "key": {
+      "type": "EC",
+      "curve": "prime256v1",
+      "bits": 256
+     },
+     "signature_algorithm": "ecdsa-with-SHA256"
+    },
+    {
+     "subject": "leaf",
+     "key": {
+      "type": "EC",
+      "curve": "secp384r1"
+     }
+    },
+    {
+     "subject": "leaf",
+     "key": {
+      "type": "EC",
+      "curve": "secp521r1"
+     }
+    },
+    {
+     "subject": "leaf",
+     "key": {
+      "type": "EC",
+      "curve": "brainpoolP256r1"
+     }
+    },
+    {
+     "subject": "leaf",
+     "key": {
+      "type": "EC"
+     }
+    },
+    {
+     "subject": "ed",
+     "key": {
+      "type": "ED25519"
+     }
+    },
+    {
+     "subject": "ed",
+     "key": {
+      "type": "ED448"
+     }
+    },
+    {
+     "subject": "pq",
+     "key": {
+      "type": "ML-DSA-65"
+     },
+     "signature_algorithm": "ML-DSA-65"
+    },
+    {
+     "subject": "pq44",
+     "key": {
+      "type": "ML-DSA-44"
+     }
+    },
+    {
+     "subject": "pq87",
+     "key": {
+      "type": "ML-DSA-87"
+     }
+    },
+    {
+     "subject": "comp",
+     "key": {
+      "type": "MLDSA65-ECDSA-P384"
+     }
+    },
+    {
+     "subject": "slh",
+     "key": {
+      "type": "SLH-DSA-SHAKE-192s"
+     }
+    },
+    {
+     "key": {
+      "bits": 1
+     }
+    },
+    {
+     "subject": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+     "key": {
+      "type": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+     }
+    },
+    {
+     "subject": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+     "key": {
+      "type": "U"
+     }
+    },
+    {
+     "subject": "x:public-key",
+     "key": {
+      "type": "RSA",
+      "bits": 15360
+     }
+    },
+    {
+     "subject": "x",
+     "key": {
+      "type": "RSA",
+      "bits": 7680
+     }
+    },
+    {
+     "subject": "x",
+     "key": {
+      "type": "RSA",
+      "bits": 3072
+     }
+    },
+    {
+     "subject": "x",
+     "key": {
+      "type": "RSA",
+      "bits": 1024
+     }
+    }
+   ],
+   "pqc": {
+    "verdict": "partial",
+    "groups": [
+     {
+      "name": "X25519MLKEM768"
+     },
+     {
+      "name": "MLKEM768"
+     },
+     {
+      "bits": 1
+     }
+    ],
+    "chains": [
+     {
+      "certificates": [
+       {
+        "subject": "leaf",
+        "key": "RSA 2048",
+        "signature": "sha256WithRSAEncryption"
+       },
+       {
+        "subject": "lea",
+        "key": "RSA 2048",
+        "signature": "sha256WithRSAEncryption"
+       },
+       {
+        "subject": "other",
+        "key": "RSA 99999999999999999999",
+        "signature": "x"
+       },
+       {
+        "subject": "other2",
+        "key": "RSA -1"
+       },
+       {
+        "subject": "other3",
+        "key": "RSA2048"
+       },
+       {
+        "subject": "other4",
+        "key": "RSA   +4096 bits"
+       },
+       {
+        "subject": "other5",
+        "key": "RSA 4294969344"
+       },
+       {
+        "subject": "other6",
+        "key": "RSAx"
+       },
+       {
+        "subject": "other7",
+        "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+       },
+       {
+        "subject": "pq",
+        "key": "ML-DSA-65",
+        "signature": "ML-DSA-65"
+       },
+       {
+        "key": "EC P-256"
+       },
+       {
+        "subject": "",
+        "key": ""
+       }
+      ]
+     },
+     {
+      "certificates": [
+       {
+        "subject": "evil:public-key",
+        "key": "EC P-256"
+       },
+       {
+        "subject": "evil",
+        "key": "EC P-384"
+       }
+      ]
+     }
+    ],
+    "findings": [
+     {
+      "id": "weak-groups",
+      "severity": "warn",
+      "text": "Weak \u202egroups\u0007 offered",
+      "action": "Disable them",
+      "source": "RFC 1234"
+     },
+     {
+      "id": "weak-groups",
+      "severity": "warn",
+      "text": "again",
+      "action": "x"
+     },
+     {
+      "id": "weak-groups",
+      "severity": "warn",
+      "text": "and again"
+     },
+     {
+      "id": "no-pq-kex",
+      "severity": "fail",
+      "text": "No PQ",
+      "action": "Enable ML-KEM"
+     },
+     {
+      "id": "not-a-known-id",
+      "severity": "fail",
+      "text": "Unknown"
+     },
+     {
+      "id": "info-only",
+      "severity": "info",
+      "text": "Info"
+     },
+     {
+      "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "severity": "warn",
+      "text": "long id"
+     },
+     {
+      "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "severity": "warn",
+      "text": "long id again"
+     },
+     {
+      "id": "p256-ca-alternate",
+      "severity": "warn"
+     },
+     {
+      "id": 5,
+      "severity": "warn",
+      "text": "t"
+     },
+     {
+      "id": "p256-ca-alternate",
+      "severity": "fail",
+      "text": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+      "action": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+      "source": "s"
+     }
+    ]
+   }
+  },
+  {
+   "host": "ssh.example",
+   "port": 22,
+   "connected": true,
+   "ssh": {
+    "banner": "SSH-2.0-OpenSSH_9.9\u001b[31m",
+    "verdict": "ready",
+    "key_exchange": [
+     {
+      "name": "mlkem768x25519-sha256",
+      "kind": "mlkem"
+     },
+     {
+      "name": "mlkem1024nistp384-sha384",
+      "kind": "mlkem-draft"
+     },
+     {
+      "name": "mlkem512nistp256-sha256",
+      "kind": "mlkem"
+     },
+     {
+      "name": "mlkemzz",
+      "kind": "mlkem"
+     },
+     {
+      "name": "sntrup761x25519-sha512",
+      "kind": "sntrup"
+     },
+     {
+      "name": "curve25519-sha256",
+      "kind": "classical"
+     },
+     {
+      "name": "nokind"
+     },
+     {
+      "kind": "classical"
+     },
+     "plain-string-kex"
+    ],
+    "host_keys": [
+     {
+      "name": "x-mldsa65@evil",
+      "kind": "classical"
+     },
+     {
+      "name": "ssh-mldsa-87",
+      "kind": "pq"
+     },
+     {
+      "name": "ssh-mldsa44",
+      "kind": "pq"
+     },
+     {
+      "name": "ssh-weird",
+      "kind": "pq"
+     },
+     {
+      "name": "ssh-ed25519"
+     }
+    ],
+    "ciphers": [
+     "aes256-gcm@openssh.com",
+     "chacha20-poly1305@openssh.com",
+     "aes128-ctr",
+     "aes256-cbc",
+     "3des",
+     7,
+     {
+      "name": "obj-cipher"
+     }
+    ],
+    "macs": [
+     "hmac-sha2-256",
+     {
+      "name": "umac-64"
+     }
+    ],
+    "findings": [
+     {
+      "id": "ssh-no-pq",
+      "severity": "fail",
+      "text": "No PQ KEX",
+      "action": "Enable mlkem768x25519-sha256",
+      "source": "OpenSSH 10"
+     }
+    ]
+   }
+  },
+  {
+   "host": "ssh2.example",
+   "port": 2222,
+   "connected": true,
+   "ssh": {
+    "banner": "b",
+    "findings": [
+     {
+      "id": "ssh-x",
+      "severity": "warn",
+      "text": "t"
+     }
+    ]
+   }
+  },
+  {
+   "host": "vpn.example",
+   "port": 500,
+   "connected": true,
+   "ssh": {
+    "key_exchange": [
+     {
+      "name": "should-not-appear"
+     }
+    ]
+   },
+   "ike": {
+    "encryption": "ENCR_AES_GCM_16",
+    "prf": "PRF_HMAC_SHA2_256",
+    "integrity": "AUTH_HMAC_SHA2_256_128",
+    "key_exchange": "Curve25519",
+    "additional_key_exchanges": [
+     {
+      "name": "ML-KEM-768"
+     },
+     {
+      "name": "NONE"
+     },
+     {
+      "name": "ML-KEM-1024"
+     },
+     {
+      "name": "ML-KEM-512"
+     },
+     {
+      "name": "ML-KEM-7680"
+     },
+     {
+      "name": "ECP-384"
+     },
+     {}
+    ],
+    "verdict": "hybrid",
+    "findings": [
+     {
+      "id": "ike-x",
+      "severity": "warn",
+      "text": "t",
+      "action": "a"
+     }
+    ]
+   }
+  },
+  {
+   "host": "vpn2.example",
+   "port": 4500,
+   "connected": true,
+   "ike": {
+    "encryption": "ENCR_AES_CBC",
+    "key_exchange": "ECP-521"
+   }
+  },
+  {
+   "host": "vpn3.example",
+   "port": 500,
+   "connected": true,
+   "ike": {
+    "encryption": "ENCR_AES_CTR",
+    "prf": 5,
+    "key_exchange": "ML-KEM-512"
+   }
+  },
+  {
+   "host": "vpn4.example",
+   "port": 500,
+   "connected": true,
+   "ike": {
+    "key_exchange": 5,
+    "encryption": "ENCR_CHACHA20_POLY1305"
+   }
+  },
+  {
+   "host": "hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh",
+   "port": 9223372036854775807,
+   "connected": true,
+   "protocols": {
+    "TLSv1.3": true
+   },
+   "pqc": {
+    "findings": [
+     {
+      "id": "weak-groups",
+      "severity": "warn",
+      "text": "t"
+     }
+    ]
+   }
+  },
+  {
+   "host": "[::1]",
+   "port": -1,
+   "connected": true,
+   "protocols": [
+    true
+   ]
+  },
+  {
+   "host": "not.connected",
+   "port": 443,
+   "connected": false,
+   "protocols": {
+    "TLSv1.3": true
+   }
+  },
+  {
+   "host": "nul\u0000host",
+   "port": 443,
+   "connected": true,
+   "protocols": {
+    "TLSv1.3": true
+   }
+  },
+  {
+   "port": 443,
+   "connected": true
+  },
+  {
+   "host": "conn-int",
+   "port": 443,
+   "connected": 1
+  },
+  {
+   "host": "",
+   "port": 1,
+   "connected": true,
+   "protocols": {
+    "TLSv1.2": true
+   }
+  },
+  {
+   "host": "dup",
+   "port": 443,
+   "connected": true,
+   "protocols": {
+    "TLSv1.3": true
+   }
+  },
+  {
+   "host": "dup",
+   "port": 443,
+   "connected": true,
+   "protocols": {
+    "TLSv1.3": true
+   },
+   "pqc": {
+    "findings": [
+     {
+      "id": "weak-groups",
+      "severity": "warn",
+      "text": "t"
+     }
+    ]
+   }
+  },
+  {
+   "host": "dup",
+   "port": 443,
+   "connected": true,
+   "protocols": {
+    "TLSv1.3": true
+   },
+   "pqc": {
+    "findings": [
+     {
+      "id": "weak-groups",
+      "severity": "warn",
+      "text": "t"
+     }
+    ]
+   }
+  },
+  {
+   "host": "ikeobj",
+   "port": 500,
+   "connected": true,
+   "ike": "string"
+  },
+  {
+   "host": "sshstr",
+   "port": 22,
+   "connected": true,
+   "ssh": [
+    1,
+    2
+   ]
+  },
+  5,
+  "x",
+  null
+ ]
+}

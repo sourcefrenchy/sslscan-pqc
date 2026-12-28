@@ -1,0 +1,1225 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:00000000-0000-4000-8000-000000000000",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-10T00:00:00Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "sslscan",
+          "version": "test"
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:certificate-key:RSA 2048",
+      "name": "RSA 2048",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 112,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:signature:sha256WithRSAEncryption",
+      "name": "sha256WithRSAEncryption",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:www.example.com:443:rsa:public-key",
+      "name": "RSA 2048 public key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "algorithm:certificate-key:RSA 2048",
+          "size": 2048
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:www.example.com:443:rsa",
+      "name": "rsa",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "rsa",
+          "signatureAlgorithmRef": "algorithm:signature:sha256WithRSAEncryption",
+          "subjectPublicKeyRef": "certificate:www.example.com:443:rsa:public-key",
+          "certificateFormat": "X.509"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:certificate-key:EC P-256",
+      "name": "EC P-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "curve": "secp256r1",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:signature:ecdsa-with-SHA384",
+      "name": "ecdsa-with-SHA384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:www.example.com:443:CN=Example Issuing CA 2, O=Example Trust:public-key",
+      "name": "EC P-256 public key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "algorithm:certificate-key:EC P-256"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:www.example.com:443:CN=Example Issuing CA 2, O=Example Trust",
+      "name": "CN=Example Issuing CA 2, O=Example Trust",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=Example Issuing CA 2, O=Example Trust",
+          "signatureAlgorithmRef": "algorithm:signature:ecdsa-with-SHA384",
+          "subjectPublicKeyRef": "certificate:www.example.com:443:CN=Example Issuing CA 2, O=Example Trust:public-key",
+          "certificateFormat": "X.509"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:certificate-key:EC P-384",
+      "name": "EC P-384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "curve": "secp384r1",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:www.example.com:443:CN=Example Root, O=Example Trust:public-key",
+      "name": "EC P-384 public key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "algorithm:certificate-key:EC P-384"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:www.example.com:443:CN=Example Root, O=Example Trust",
+      "name": "CN=Example Root, O=Example Trust",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=Example Root, O=Example Trust",
+          "signatureAlgorithmRef": "algorithm:signature:ecdsa-with-SHA384",
+          "subjectPublicKeyRef": "certificate:www.example.com:443:CN=Example Root, O=Example Trust:public-key",
+          "certificateFormat": "X.509"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:www.example.com:443:TLSv1.2",
+      "name": "TLSv1.2",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.2",
+          "cryptoRefArray": [
+            "certificate:www.example.com:443:rsa",
+            "certificate:www.example.com:443:CN=Example Issuing CA 2, O=Example Trust",
+            "certificate:www.example.com:443:CN=Example Root, O=Example Trust"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "www.example.com:443"
+        },
+        {
+          "name": "sslscan:sni",
+          "value": "www.example.com"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "action-required"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:www.example.com:443:TLSv1.3",
+      "name": "TLSv1.3",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cryptoRefArray": [
+            "algorithm:tls-group:X25519MLKEM768",
+            "algorithm:tls-group:x25519",
+            "algorithm:tls-group:secp256r1",
+            "algorithm:tls-group:secp384r1",
+            "algorithm:tls-group:secp521r1",
+            "algorithm:tls-group:x448",
+            "algorithm:tls-group:ffdhe2048",
+            "algorithm:tls-group:ffdhe3072",
+            "certificate:www.example.com:443:rsa",
+            "certificate:www.example.com:443:CN=Example Issuing CA 2, O=Example Trust",
+            "certificate:www.example.com:443:CN=Example Root, O=Example Trust"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "www.example.com:443"
+        },
+        {
+          "name": "sslscan:sni",
+          "value": "www.example.com"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "action-required"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:tls-group:X25519MLKEM768",
+      "name": "X25519MLKEM768",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "768",
+          "curve": "x25519",
+          "cryptoFunctions": [
+            "keygen",
+            "encapsulate",
+            "decapsulate"
+          ],
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 3
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:tls-group:x25519",
+      "name": "x25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "curve": "x25519",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:tls-group:secp256r1",
+      "name": "secp256r1",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "curve": "secp256r1",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:tls-group:secp384r1",
+      "name": "secp384r1",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "curve": "secp384r1",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 192,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:tls-group:secp521r1",
+      "name": "secp521r1",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "curve": "secp521r1",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 256,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:tls-group:x448",
+      "name": "x448",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "curve": "x448",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 224,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:tls-group:ffdhe2048",
+      "name": "ffdhe2048",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 112,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:tls-group:ffdhe3072",
+      "name": "ffdhe3072",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:signature:ecdsa-with-SHA256",
+      "name": "ecdsa-with-SHA256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:shop.example.com:443:p256:public-key",
+      "name": "EC P-256 public key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "algorithm:certificate-key:EC P-256"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:shop.example.com:443:p256",
+      "name": "p256",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "p256",
+          "signatureAlgorithmRef": "algorithm:signature:ecdsa-with-SHA256",
+          "subjectPublicKeyRef": "certificate:shop.example.com:443:p256:public-key",
+          "certificateFormat": "X.509"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:shop.example.com:443:TLSv1.2",
+      "name": "TLSv1.2",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.2",
+          "cryptoRefArray": [
+            "certificate:shop.example.com:443:p256"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "shop.example.com:443"
+        },
+        {
+          "name": "sslscan:sni",
+          "value": "shop.example.com"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "not-ready"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:shop.example.com:443:TLSv1.3",
+      "name": "TLSv1.3",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cryptoRefArray": [
+            "algorithm:tls-group:x25519",
+            "algorithm:tls-group:secp256r1",
+            "certificate:shop.example.com:443:p256"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "shop.example.com:443"
+        },
+        {
+          "name": "sslscan:sni",
+          "value": "shop.example.com"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "not-ready"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:certificate-key:ML-DSA-65",
+      "name": "ML-DSA-65",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "65",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "nistQuantumSecurityLevel": 3
+        },
+        "oid": "2.16.840.1.101.3.4.3.18"
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:signature:ML-DSA-65",
+      "name": "ML-DSA-65",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "parameterSetIdentifier": "65",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "nistQuantumSecurityLevel": 3
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:internal-api.example.com:8443:mldsa:public-key",
+      "name": "ML-DSA-65 public key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "algorithm:certificate-key:ML-DSA-65"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:internal-api.example.com:8443:mldsa",
+      "name": "mldsa",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "mldsa",
+          "signatureAlgorithmRef": "algorithm:signature:ML-DSA-65",
+          "subjectPublicKeyRef": "certificate:internal-api.example.com:8443:mldsa:public-key",
+          "certificateFormat": "X.509"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:internal-api.example.com:8443:TLSv1.3",
+      "name": "TLSv1.3",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cryptoRefArray": [
+            "algorithm:tls-group:X25519MLKEM768",
+            "algorithm:tls-group:x25519",
+            "algorithm:tls-group:secp256r1",
+            "algorithm:tls-group:secp384r1",
+            "algorithm:tls-group:secp521r1",
+            "algorithm:tls-group:x448",
+            "algorithm:tls-group:ffdhe2048",
+            "algorithm:tls-group:ffdhe3072",
+            "certificate:internal-api.example.com:8443:mldsa"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "internal-api.example.com:8443"
+        },
+        {
+          "name": "sslscan:sni",
+          "value": "internal-api.example.com"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "key-exchange-ready"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:legacy.example.com:443:rsa:public-key",
+      "name": "RSA 2048 public key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "algorithm:certificate-key:RSA 2048",
+          "size": 2048
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:legacy.example.com:443:rsa",
+      "name": "rsa",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "rsa",
+          "signatureAlgorithmRef": "algorithm:signature:sha256WithRSAEncryption",
+          "subjectPublicKeyRef": "certificate:legacy.example.com:443:rsa:public-key",
+          "certificateFormat": "X.509"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:legacy.example.com:443:TLSv1.2",
+      "name": "TLSv1.2",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.2",
+          "cryptoRefArray": [
+            "certificate:legacy.example.com:443:rsa"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "legacy.example.com:443"
+        },
+        {
+          "name": "sslscan:sni",
+          "value": "legacy.example.com"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "not-ready"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:git.example.com:22:SSH",
+      "name": "SSH",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "ssh",
+          "version": "2.0",
+          "cryptoRefArray": [
+            "algorithm:ssh-kex:mlkem768x25519-sha256",
+            "algorithm:ssh-kex:curve25519-sha256",
+            "algorithm:ssh-kex:diffie-hellman-group14-sha1",
+            "algorithm:ssh-host-key:ssh-ed25519",
+            "algorithm:ssh-cipher:aes256-gcm@openssh.com",
+            "algorithm:ssh-mac:hmac-sha2-256"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "git.example.com:22"
+        },
+        {
+          "name": "sslscan:banner",
+          "value": "SSH-2.0-OpenSSH_10.5"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "key-exchange-ready"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ssh-kex:mlkem768x25519-sha256",
+      "name": "mlkem768x25519-sha256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "768",
+          "curve": "x25519",
+          "cryptoFunctions": [
+            "keygen",
+            "encapsulate",
+            "decapsulate"
+          ],
+          "nistQuantumSecurityLevel": 3
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ssh-kex:curve25519-sha256",
+      "name": "curve25519-sha256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ssh-kex:diffie-hellman-group14-sha1",
+      "name": "diffie-hellman-group14-sha1",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ssh-host-key:ssh-ed25519",
+      "name": "ssh-ed25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ssh-cipher:aes256-gcm@openssh.com",
+      "name": "aes256-gcm@openssh.com",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "ae",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt"
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ssh-mac:hmac-sha2-256",
+      "name": "hmac-sha2-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "mac",
+          "cryptoFunctions": [
+            "tag"
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:build.example.com:22:SSH",
+      "name": "SSH",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "ssh",
+          "version": "2.0",
+          "cryptoRefArray": [
+            "algorithm:ssh-kex:curve25519-sha256",
+            "algorithm:ssh-host-key:ssh-ed25519",
+            "algorithm:ssh-host-key:ssh-rsa",
+            "algorithm:ssh-cipher:aes256-gcm@openssh.com",
+            "algorithm:ssh-mac:hmac-sha2-256"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "build.example.com:22"
+        },
+        {
+          "name": "sslscan:banner",
+          "value": "SSH-2.0-OpenSSH_8.9"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "not-ready"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ssh-host-key:ssh-rsa",
+      "name": "ssh-rsa",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "signature",
+          "cryptoFunctions": [
+            "sign",
+            "verify"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:backup.example.com:2222:SSH",
+      "name": "SSH",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "ssh",
+          "version": "2.0",
+          "cryptoRefArray": [
+            "algorithm:ssh-kex:mlkem768x25519-sha256",
+            "algorithm:ssh-kex:curve25519-sha256",
+            "algorithm:ssh-host-key:ssh-ed25519",
+            "algorithm:ssh-cipher:aes256-gcm@openssh.com",
+            "algorithm:ssh-mac:hmac-sha2-256"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "backup.example.com:2222"
+        },
+        {
+          "name": "sslscan:banner",
+          "value": "SSH-2.0-x"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "not-ready"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:vpn1.example.com:500:IKEv2",
+      "name": "IKEv2",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "ike",
+          "version": "2.0",
+          "cryptoRefArray": [
+            "algorithm:ike:AES-GCM-16-256",
+            "algorithm:ike:HMAC-SHA2-384",
+            "algorithm:ike-kex:Curve25519",
+            "algorithm:ike-kex:ML-KEM-768"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "vpn1.example.com:500"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "key-exchange-ready"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ike:AES-GCM-16-256",
+      "name": "AES-GCM-16-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "ae",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt"
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ike:HMAC-SHA2-384",
+      "name": "HMAC-SHA2-384",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "mac",
+          "cryptoFunctions": [
+            "tag"
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ike-kex:Curve25519",
+      "name": "Curve25519",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "curve": "x25519",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ike-kex:ML-KEM-768",
+      "name": "ML-KEM-768",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "kem",
+          "parameterSetIdentifier": "768",
+          "cryptoFunctions": [
+            "keygen",
+            "encapsulate",
+            "decapsulate"
+          ],
+          "nistQuantumSecurityLevel": 3
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:vpn2.example.com:500:IKEv2",
+      "name": "IKEv2",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "ike",
+          "version": "2.0",
+          "cryptoRefArray": [
+            "algorithm:ike:AES-CBC-256",
+            "algorithm:ike:HMAC-SHA2-256",
+            "algorithm:ike:HMAC-SHA2-256-128",
+            "algorithm:ike-kex:ECP-256"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "vpn2.example.com:500"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "not-ready"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ike:AES-CBC-256",
+      "name": "AES-CBC-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "block-cipher",
+          "mode": "cbc",
+          "cryptoFunctions": [
+            "encrypt",
+            "decrypt"
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ike:HMAC-SHA2-256",
+      "name": "HMAC-SHA2-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "mac",
+          "cryptoFunctions": [
+            "tag"
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ike:HMAC-SHA2-256-128",
+      "name": "HMAC-SHA2-256-128",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "mac",
+          "cryptoFunctions": [
+            "tag"
+          ]
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "algorithm:ike-kex:ECP-256",
+      "name": "ECP-256",
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "curve": "secp256r1",
+          "cryptoFunctions": [
+            "keygen",
+            "keyderive"
+          ],
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:mail.example.com:993:CN=rsa:public-key",
+      "name": "RSA 2048 public key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "algorithm:certificate-key:RSA 2048",
+          "size": 2048
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:mail.example.com:993:CN=rsa",
+      "name": "CN=rsa",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "CN=rsa",
+          "issuerName": "CN=rsa",
+          "notValidBefore": "2026-12-15T13:18:06Z",
+          "notValidAfter": "2026-11-30T00:00:00Z",
+          "signatureAlgorithmRef": "algorithm:signature:sha256WithRSAEncryption",
+          "subjectPublicKeyRef": "certificate:mail.example.com:993:CN=rsa:public-key",
+          "certificateFormat": "X.509"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:mail.example.com:993:TLSv1.2",
+      "name": "TLSv1.2",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.2",
+          "cipherSuites": [
+            {
+              "name": "ECDHE-RSA-AES256-GCM-SHA384",
+              "identifiers": [
+                "0xC0",
+                "0x30"
+              ]
+            }
+          ],
+          "cryptoRefArray": [
+            "certificate:mail.example.com:993:CN=rsa"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "mail.example.com:993"
+        },
+        {
+          "name": "sslscan:sni",
+          "value": "mail.example.com"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:mail.example.com:993:TLSv1.3",
+      "name": "TLSv1.3",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cipherSuites": [
+            {
+              "name": "TLS_AES_128_GCM_SHA256",
+              "identifiers": [
+                "0x13",
+                "0x01"
+              ]
+            },
+            {
+              "name": "TLS_AES_256_GCM_SHA384",
+              "identifiers": [
+                "0x13",
+                "0x02"
+              ]
+            },
+            {
+              "name": "TLS_CHACHA20_POLY1305_SHA256",
+              "identifiers": [
+                "0x13",
+                "0x03"
+              ]
+            }
+          ],
+          "cryptoRefArray": [
+            "algorithm:tls-group:secp256r1",
+            "algorithm:tls-group:secp384r1",
+            "algorithm:tls-group:secp521r1",
+            "certificate:mail.example.com:993:CN=rsa"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "mail.example.com:993"
+        },
+        {
+          "name": "sslscan:sni",
+          "value": "mail.example.com"
+        }
+      ]
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:pilot.example.com:8443:mldsa:public-key",
+      "name": "ML-DSA-65 public key",
+      "cryptoProperties": {
+        "assetType": "related-crypto-material",
+        "relatedCryptoMaterialProperties": {
+          "type": "public-key",
+          "algorithmRef": "algorithm:certificate-key:ML-DSA-65"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "certificate:pilot.example.com:8443:mldsa",
+      "name": "mldsa",
+      "cryptoProperties": {
+        "assetType": "certificate",
+        "certificateProperties": {
+          "subjectName": "mldsa",
+          "signatureAlgorithmRef": "algorithm:signature:ML-DSA-65",
+          "subjectPublicKeyRef": "certificate:pilot.example.com:8443:mldsa:public-key",
+          "certificateFormat": "X.509"
+        }
+      }
+    },
+    {
+      "type": "cryptographic-asset",
+      "bom-ref": "protocol:pilot.example.com:8443:TLSv1.3",
+      "name": "TLSv1.3",
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "tls",
+          "version": "1.3",
+          "cryptoRefArray": [
+            "algorithm:tls-group:X25519MLKEM768",
+            "algorithm:tls-group:x25519",
+            "algorithm:tls-group:secp256r1",
+            "algorithm:tls-group:secp384r1",
+            "algorithm:tls-group:secp521r1",
+            "algorithm:tls-group:x448",
+            "algorithm:tls-group:ffdhe2048",
+            "algorithm:tls-group:ffdhe3072",
+            "certificate:pilot.example.com:8443:mldsa"
+          ]
+        }
+      },
+      "properties": [
+        {
+          "name": "sslscan:endpoint",
+          "value": "pilot.example.com:8443"
+        },
+        {
+          "name": "sslscan:sni",
+          "value": "pilot.example.com"
+        },
+        {
+          "name": "sslscan:pqc-verdict",
+          "value": "post-quantum"
+        }
+      ]
+    }
+  ]
+}
