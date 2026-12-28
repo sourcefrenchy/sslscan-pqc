@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -64,7 +65,7 @@ type Jobs struct {
 	Count    int
 	Parallel int           // How many at a time, from 1 to Max.
 	Limit    time.Duration // How long a job may take before it counts as failed, or 0: a server can answer forever.
-	// Stop ends the run when it is closed (or receives): the jobs that are running are cancelled, those that finished
+	// Stop ends the run when it is closed or a value is sent on it: the jobs that are running are cancelled, those that finished
 	// before them are handed over, and the others are counted as unfinished. Nil means never.
 	Stop <-chan struct{}
 	// Needed reports whether this job needs to run. If not, only Done is called for it, with a nil result. Nil means
@@ -239,7 +240,21 @@ func isSameOutput() bool {
 		return false
 	}
 	b, err := os.Stderr.Stat()
-	return err == nil && os.SameFile(a, b)
+	if err != nil {
+		return false
+	}
+	return sameFile(runtime.GOOS, a, b)
+}
+
+// sameFile reports whether a and b are the same file, as C compares st_dev and st_ino. On Windows only a regular file
+// has a volume and file index: os.SameFile is true for any two pipes or character devices there, so a pipe is never
+// the same as anything else, and two character devices are taken as the same console (as a shared tty in C).
+func sameFile(goos string, a, b os.FileInfo) bool {
+	if goos == "windows" && (!a.Mode().IsRegular() || !b.Mode().IsRegular()) {
+		const char = os.ModeDevice | os.ModeCharDevice
+		return a.Mode()&char == char && b.Mode()&char == char
+	}
+	return os.SameFile(a, b)
 }
 
 type state int
@@ -369,13 +384,16 @@ func Run(jobs Jobs) (failed, unfinished int) {
 		j.result = Result{} // Its output may be large.
 	}
 
+	stop := false // A value received on Stop is not received again.
 	stopped := func() bool {
-		select {
-		case <-jobs.Stop:
-			return true
-		default:
-			return false
+		if !stop {
+			select {
+			case <-jobs.Stop:
+				stop = true
+			default:
+			}
 		}
+		return stop
 	}
 
 	upcoming := 0
@@ -399,6 +417,7 @@ func Run(jobs Jobs) (failed, unfinished int) {
 		case e := <-events:
 			finish(e)
 		case <-jobs.Stop:
+			stop = true
 		}
 	}
 	if next == jobs.Count {

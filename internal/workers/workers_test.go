@@ -418,3 +418,85 @@ func TestSameOutput(t *testing.T) {
 		t.Errorf("different files: %v, the same file: %v", different, same)
 	}
 }
+
+// Two different pipes are different files, also on Windows, where os.SameFile is true for any two pipes.
+func TestSameOutputPipes(t *testing.T) {
+	r1, w1, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r1.Close()
+	defer w1.Close()
+	r2, w2, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	defer w2.Close()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
+	os.Stdout, os.Stderr = w1, w2
+	different := isSameOutput()
+	os.Stdout, os.Stderr = oldOut, oldErr
+	if different {
+		t.Error("two different pipes are the same output")
+	}
+}
+
+type fakeInfo struct {
+	os.FileInfo
+	mode os.FileMode
+}
+
+func (f fakeInfo) Mode() os.FileMode { return f.mode }
+
+// What Windows reports for pipes and the console, without a volume or file index.
+func TestSameFileWindows(t *testing.T) {
+	pipe := fakeInfo{mode: os.ModeNamedPipe}
+	console := fakeInfo{mode: os.ModeDevice | os.ModeCharDevice}
+	file, err := os.Stat(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		a, b os.FileInfo
+		want bool
+	}{
+		{"two pipes", pipe, pipe, false},
+		{"pipe and console", pipe, console, false},
+		{"console", console, console, true},
+		{"file and pipe", file, pipe, false},
+		{"file and console", console, file, false},
+	} {
+		if got := sameFile("windows", c.a, c.b); got != c.want {
+			t.Errorf("%s: %v", c.name, got)
+		}
+	}
+}
+
+// One value sent on Stop stops the run, as closing it does.
+func TestStopSent(t *testing.T) {
+	before := runtime.NumGoroutine()
+	stop := make(chan struct{}, 1)
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		stop <- struct{}{}
+	}()
+	start := time.Now()
+	_, unfinished := Run(Jobs{
+		Count:    3,
+		Parallel: 1,
+		Limit:    3 * time.Second,
+		Stop:     stop,
+		Needed:   func(int) bool { return true },
+		Work: func(ctx context.Context, i int, out *Output) int {
+			<-ctx.Done()
+			return 0
+		},
+	})
+	if unfinished != 3 || time.Since(start) > 2*time.Second {
+		t.Errorf("unfinished %d after %v", unfinished, time.Since(start))
+	}
+	noLeaks(t, before)
+}
