@@ -238,11 +238,22 @@ func TestJSONCStrings(t *testing.T) {
 	if s, _ := o.Member("long").String(); len(s) != 2047 {
 		t.Errorf("formatted length %d", len(s))
 	}
-	// json_add_text keeps every byte.
-	o.AddText("t", []byte("a\x00b"))
-	if s, _ := o.Member("t").String(); s != "a\x00b" {
-		t.Errorf("text %q", s)
+	// json_add_text keeps every byte, but json_string's callers read a C string: up to the first NUL.
+	a := NewArray()
+	a.AddText("", []byte("a\x00b"))
+	check(t, a, "[\n  \"a\\u0000b\"\n]")
+	if s, ok := a.Children()[0].String(); !ok || s != "a" {
+		t.Errorf("text %q %v", s, ok)
 	}
+	// So does a parsed \u0000, as in a --baseline or --report file.
+	p, err := Parse([]byte(`{"id":"pqc-kex\u0000x"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := p.Member("id").String(); s != "pqc-kex" {
+		t.Errorf("parsed %q", s)
+	}
+	check(t, p, "{\n  \"id\": \"pqc-kex\\u0000x\"\n}")
 }
 
 func TestJSONWriteDepth(t *testing.T) {

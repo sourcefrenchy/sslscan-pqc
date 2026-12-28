@@ -183,12 +183,13 @@ func (n *Node) Key() string {
 	return n.key
 }
 
-// String is json_string: the text of a string node, and whether the node is one.
+// String is json_string: the text of a string node, and whether the node is one. json_string gives a C
+// string, which its callers read up to the first NUL, so the text ends there too; Write still writes it all.
 func (n *Node) String() (string, bool) {
 	if n == nil || n.kind != kindString {
 		return "", false
 	}
-	return n.text, true
+	return cString(n.text), true
 }
 
 // Int is json_int: the value of an integer node, or otherwise.
