@@ -1,0 +1,714 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-r9UdxhpaBPisllqVghLc4lf6znjUoyS2t+p34nuUVNE='; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Post-quantum readiness report</title>
+<style>:root{color-scheme:light dark;--bg:#fff;--ink:#1c2329;--soft:#55606a;--rule:#d9dee2;--tint:#f5f7f8;--link:#1d5283;--red:#b3261e;--amber:#8f4e00;--blue:#1d5f94;--green:#1c6b42;--violet:#6a5a8c;--slate:#4d5861;--grey:#7d8891}
+@media (prefers-color-scheme:dark){:root{--bg:#14181c;--ink:#e3e7ea;--soft:#a5b0b9;--rule:#353d44;--tint:#1c2227;--link:#8fc1ec;--red:#f2938b;--amber:#e6ae62;--blue:#7db8e8;--green:#7cc79d;--violet:#b9a9dc;--slate:#b4bec6;--grey:#78838c}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.55 system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;overflow-wrap:anywhere}
+header,main,footer{max-width:64rem;margin:0 auto;padding:0 1.5rem}
+header{padding-top:3rem}
+footer{padding-top:1.25rem;padding-bottom:3rem;color:var(--soft);font-size:.875rem}
+h1,h2,.lead{font-family:Charter,'Bitstream Charter','Iowan Old Style',Cambria,Georgia,serif;font-weight:600;line-height:1.25;text-wrap:balance}
+h1{margin:0;font-size:1.25rem;color:var(--soft)}
+h2{margin:3.25rem 0 .75rem;font-size:1.5rem}
+h3{margin:1.75rem 0 .5rem;font-size:1.0625rem}
+h4{margin:1.75rem 0 .5rem;font-size:1rem}
+p{margin:.5rem 0;max-width:44rem;text-wrap:pretty}
+.lead{margin:.5rem 0 1rem;font-size:2.125rem;max-width:none}
+.soft,caption{color:var(--soft)}
+.small{font-size:.875rem}
+a{color:var(--link);text-underline-offset:.15em}
+a:focus-visible,summary:focus-visible,pre:focus-visible{outline:3px solid var(--link);outline-offset:2px}
+nav ul{display:flex;flex-wrap:wrap;gap:.25rem 1.5rem;margin:1.5rem 0 0;padding:.75rem 0;list-style:none;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)}
+code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.875em}
+pre{margin:.5rem 0;padding:.75rem 1rem;background:var(--tint);border:1px solid var(--rule);border-radius:4px;overflow-x:auto;overflow-wrap:normal;line-height:1.5}
+bdi{unicode-bidi:isolate}
+.bar{display:block;width:100%;height:1.25rem;margin:1.75rem 0 1rem}
+.v{white-space:nowrap;font-weight:600}
+.v::before{content:'';display:inline-block;width:.7em;height:.7em;margin-right:.5em;border-radius:2px;background:var(--c)}
+.bar rect{fill:var(--c)}
+.not-ready,.fail{--c:var(--red)}.action-required,.warn{--c:var(--amber)}.inconclusive{--c:var(--violet)}.unreachable{--c:var(--slate)}.key-exchange-ready{--c:var(--blue)}.post-quantum,.pass{--c:var(--green)}.none{--c:var(--grey)}.info{--c:var(--soft)}
+.s{color:var(--c);font-weight:600}
+table{width:100%;border-collapse:collapse;margin:.5rem 0 1rem;font-size:.9375rem}
+caption{text-align:left;padding:0 0 .5rem;font-size:.875rem}
+th,td{padding:.5rem 1.25rem .5rem 0;text-align:left;vertical-align:top;border-bottom:1px solid var(--rule);font-variant-numeric:tabular-nums}
+th:last-child,td:last-child{padding-right:0}
+thead th{color:var(--soft);font-size:.8125rem;font-weight:600;white-space:nowrap}
+tbody th{font-weight:400;min-width:15rem}
+.changes table{table-layout:fixed}.changes .v{white-space:normal}.changes th:nth-child(1){width:27%}.changes th:nth-child(2){width:8%}.changes th:nth-child(3),.changes th:nth-child(4){width:18%}
+td[data-label='Key exchange']{min-width:10.5rem}
+td ul{margin:0;padding-left:1.1rem}
+.fixes{padding-left:1.5rem}.fixes li{margin:0 0 1.1rem;padding-left:.35rem}.fixes p{margin:.15rem 0}
+.findings{margin:0;padding:0;list-style:none}
+.findings li{display:grid;grid-template-columns:5.5rem 1fr;padding:.6rem 0;border-top:1px solid var(--rule)}
+.findings li:last-child{border-bottom:1px solid var(--rule)}
+.findings p{margin:0 0 .25rem}
+.algs{margin:.5rem 0;padding:0;list-style:none}.algs li{margin:.15rem 0}
+.facts{display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1.5rem;margin:.75rem 0}
+.facts dt{color:var(--soft)}.facts dd{margin:0}
+.host{border-top:1px solid var(--rule);scroll-margin-top:.5rem}
+.host:last-child{border-bottom:1px solid var(--rule)}
+summary{display:flex;flex-wrap:wrap;align-items:baseline;gap:.1rem 1rem;padding:.75rem 0;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary::before{content:'+';width:1ch;color:var(--soft);font-family:ui-monospace,Menlo,Consolas,monospace}
+details[open]>summary::before,.host:target summary::before{content:'\2212'}
+summary h3{margin:0;flex:1 1 14rem;min-width:0}
+summary:hover h3{text-decoration:underline;text-underline-offset:.15em}
+.body{padding:0 0 2rem 2ch}
+.host:target>details::details-content{content-visibility:visible;block-size:auto}
+@media screen and (max-width:50rem){header,main,footer{padding-left:1rem;padding-right:1rem}header{padding-top:1.75rem}.lead{font-size:1.625rem}table,tbody,caption,tr,td,tbody th{display:block}tbody th,td[data-label]{min-width:0}thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}tr{padding:.6rem 0;border-bottom:1px solid var(--rule)}th,td{padding:.1rem 0;border:0}td::before{content:attr(data-label) ': ';color:var(--soft);font-size:.8125rem}.findings li{display:block}.facts{display:block}.facts dd{margin:0 0 .5rem}.body{padding-left:0}}
+@page{margin:18mm 16mm}
+@media print{:root{color-scheme:light;--bg:#fff;--ink:#000;--soft:#444;--rule:#bbb;--tint:#fff;--link:#000;--red:#b3261e;--amber:#8f4e00;--blue:#1d5f94;--green:#1c6b42;--violet:#6a5a8c;--slate:#4d5861;--grey:#7d8891}html{font-size:9.5pt}tbody th{min-width:12rem}td[data-label='Key exchange']{min-width:9rem}th,td{padding-right:.8rem}header,main,footer{max-width:none;padding:0}nav,.back,summary::before{display:none}.v::before,.bar{print-color-adjust:exact;-webkit-print-color-adjust:exact}h2,h3,h4,summary,caption{break-after:avoid}tr,.findings li,.fixes li{break-inside:avoid}pre{white-space:pre-wrap;overflow-wrap:anywhere}details::details-content{content-visibility:visible;block-size:auto}}
+</style>
+</head>
+<body>
+<header>
+<h1>Post-quantum readiness report</h1>
+<p class="lead">5 of 14 hosts have post-quantum key exchange</p>
+<p>Traffic to 5 hosts can be recorded today and decrypted once a large enough quantum computer exists.</p>
+<p>2 hosts could not be reached, so nothing is known about them.</p>
+<p>The scan of 1 host was inconclusive and should be repeated.</p>
+<p class="soft small">Made on <time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time> with sslscan-pqc 2.2.4</p>
+<nav aria-label="Contents"><ul><li><a href="#fixes">What to fix first</a></li><li><a href="#changes">Changes</a></li><li><a href="#hosts">All hosts</a></li><li><a href="#details">Details</a></li></ul></nav>
+</header>
+<main>
+<svg class="bar" viewBox="0 0 1039 10" preserveAspectRatio="none" aria-hidden="true"><rect class="not-ready" x="0" y="0" width="360" height="10"/><rect class="action-required" x="363" y="0" width="74" height="10"/><rect class="inconclusive" x="440" y="0" width="74" height="10"/><rect class="unreachable" x="518" y="0" width="145" height="10"/><rect class="key-exchange-ready" x="666" y="0" width="217" height="10"/><rect class="post-quantum" x="887" y="0" width="74" height="10"/><rect class="none" x="964" y="0" width="74" height="10"/></svg>
+<table><thead><tr><th scope="col">Verdict</th><th scope="col">Hosts</th><th scope="col">Meaning</th></tr></thead>
+<tbody>
+<tr><th scope="row"><span class="v not-ready">Not ready</span></th><td data-label="Hosts">5</td><td data-label="Meaning">No standard post-quantum key exchange. Traffic recorded today could be decrypted later.</td></tr>
+<tr><th scope="row"><span class="v action-required">Action required</span></th><td data-label="Hosts">1</td><td data-label="Meaning">Post-quantum key exchange works, but something else needs fixing now.</td></tr>
+<tr><th scope="row"><span class="v inconclusive">Inconclusive</span></th><td data-label="Hosts">1</td><td data-label="Meaning">Too little could be checked for a verdict. Scan again.</td></tr>
+<tr><th scope="row"><span class="v unreachable">Unreachable</span></th><td data-label="Hosts">2</td><td data-label="Meaning">No connection could be made, so nothing is known.</td></tr>
+<tr><th scope="row"><span class="v key-exchange-ready">Key exchange ready</span></th><td data-label="Hosts">3</td><td data-label="Meaning">Traffic is protected against later decryption. Certificates or host keys are still classical.</td></tr>
+<tr><th scope="row"><span class="v post-quantum">Post-quantum</span></th><td data-label="Hosts">1</td><td data-label="Meaning">Key exchange and authentication are both post-quantum.</td></tr>
+<tr><th scope="row"><span class="v none">Not assessed</span></th><td data-label="Hosts">1</td><td data-label="Meaning">Scanned without a verdict on post-quantum readiness.</td></tr>
+</tbody></table>
+<h2 id="fixes">What to fix first</h2>
+<ol class="fixes">
+<li><p><strong>No standard post-quantum SSH key exchange</strong></p>
+<p class="small"><span class="s fail">Fail</span> on 2 hosts: <bdi>build.example.com:22</bdi>, <bdi>backup.example.com:2222</bdi></p>
+<p>Enable mlkem768x25519-sha256. OpenSSH 9.9 or later supports it and 10.0 makes it the default; if you set KexAlgorithms yourself, add it there.</p></li>
+<li><p><strong>P-256 CA key (Chrome, 15 March 2027)</strong></p>
+<p class="small"><span class="s fail">Fail</span> on 1 host: <bdi>www.example.com:443</bdi></p>
+<p>Ask your CA for a chain with RSA or P-384 CA keys, and renew before the date.</p></li>
+<li><p><strong>No post-quantum key exchange for browsers</strong></p>
+<p class="small"><span class="s fail">Fail</span> on 1 host: <bdi>shop.example.com:443</bdi></p>
+<p>Enable X25519MLKEM768. This is the most urgent fix. OpenSSL 3.5 or later does so by default; if you set a group list yourself, add it there.</p></li>
+<li><p><strong>SSH post-quantum key exchange offered, but no exchange completes</strong></p>
+<p class="small"><span class="s fail">Fail</span> on 1 host: <bdi>backup.example.com:2222</bdi></p>
+<p>Check the SSH server and anything in front of it: clients that choose it can&#39;t connect, and it is not counted here.</p></li>
+<li><p><strong>No post-quantum IKEv2 key exchange</strong></p>
+<p class="small"><span class="s fail">Fail</span> on 1 host: <bdi>vpn2.example.com:500</bdi></p>
+<p>Add ML-KEM as an additional key exchange (RFC 9370). With strongSwan 6 or later, for example: proposals = aes256gcm16-prfsha384-x25519-ke1_mlkem768.</p></li>
+<li><p><strong>Weak key exchange groups accepted</strong></p>
+<p class="small"><span class="s warn">Warning</span> on 5 hosts: <bdi>www.example.com:443</bdi>, <bdi>shop.example.com:443</bdi>, <bdi>internal-api.example.com:8443</bdi>, <bdi>legacy.example.com:443</bdi>, <bdi>pilot.example.com:8443</bdi></p>
+<p>Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility.</p></li>
+<li><p><strong>Server key below the CNSA 1.0 baseline</strong></p>
+<p class="small"><span class="s warn">Warning</span> on 3 hosts: <bdi>www.example.com:443</bdi>, <bdi>shop.example.com:443</bdi>, <bdi>legacy.example.com:443</bdi></p>
+<p>At the next renewal use a P-384 or RSA-3072 key. This is an interim step, not a post-quantum one.</p></li>
+</ol>
+<h2 id="changes">Changes since the earlier scan</h2>
+<p>1 regressed, 1 improved, 1 changed in other ways, 1 added, 1 removed, 1 unchanged.</p>
+<h3>Regressed (1)</h3>
+<div class="changes"><table><thead><tr><th scope="col">Host</th><th scope="col">Protocol</th><th scope="col">Before</th><th scope="col">Now</th><th scope="col">Details</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi>www.example.com</bdi>:443</th><td data-label="Protocol">TLS</td><td data-label="Before"><span class="v key-exchange-ready">Key exchange ready</span></td><td data-label="Now"><span class="v action-required">Action required</span></td><td data-label="Details"><ul><li>New FAIL finding: P-256 CA key (Chrome, 15 March 2027)</li><li>Certificate chain changed</li></ul></td></tr>
+</tbody></table>
+</div>
+<h3>Improved (1)</h3>
+<div class="changes"><table><thead><tr><th scope="col">Host</th><th scope="col">Protocol</th><th scope="col">Before</th><th scope="col">Now</th><th scope="col">Details</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi>git.example.com</bdi>:22</th><td data-label="Protocol">SSH</td><td data-label="Before"><span class="v not-ready">Not ready</span></td><td data-label="Now"><span class="v key-exchange-ready">Key exchange ready</span></td><td data-label="Details"><ul><li>Key exchange is now mlkem768x25519-sha256</li></ul></td></tr>
+</tbody></table>
+</div>
+<h3>Other changes (1)</h3>
+<div class="changes"><table><thead><tr><th scope="col">Host</th><th scope="col">Protocol</th><th scope="col">Before</th><th scope="col">Now</th><th scope="col">Details</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi>vpn1.example.com</bdi>:500</th><td data-label="Protocol">IKEv2</td><td data-label="Before"><span class="v key-exchange-ready">Key exchange ready</span></td><td data-label="Now"><span class="v key-exchange-ready">Key exchange ready</span></td><td data-label="Details"><ul><li>Encryption: AES-GCM-16-128 is now AES-GCM-16-256</li></ul></td></tr>
+</tbody></table>
+</div>
+<h3>Added (1)</h3>
+<div class="changes"><table><thead><tr><th scope="col">Host</th><th scope="col">Protocol</th><th scope="col">Before</th><th scope="col">Now</th><th scope="col">Details</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi>pilot.example.com</bdi>:8443</th><td data-label="Protocol">TLS</td><td data-label="Before">Not scanned</td><td data-label="Now"><span class="v post-quantum">Post-quantum</span></td><td data-label="Details"></td></tr>
+</tbody></table>
+</div>
+<h3>Removed (1)</h3>
+<div class="changes"><table><thead><tr><th scope="col">Host</th><th scope="col">Protocol</th><th scope="col">Before</th><th scope="col">Now</th><th scope="col">Details</th></tr></thead>
+<tbody>
+<tr><th scope="row"><bdi>ftp.example.com</bdi>:990</th><td data-label="Protocol">TLS</td><td data-label="Before"><span class="v not-ready">Not ready</span></td><td data-label="Now">Not scanned</td><td data-label="Details"></td></tr>
+</tbody></table>
+</div>
+<h2 id="hosts">All hosts</h2>
+<table><caption>Most urgent first. Each host links to its details.</caption><thead><tr><th scope="col">Host</th><th scope="col">Protocol</th><th scope="col">Verdict</th><th scope="col">Key exchange</th><th scope="col">Main problem</th></tr></thead>
+<tbody>
+<tr><th scope="row"><a href="#host-2"><bdi>shop.example.com</bdi>:443</a></th><td data-label="Protocol">TLS</td><td data-label="Verdict"><span class="v not-ready">Not ready</span></td><td data-label="Key exchange">x25519</td><td data-label="Main problem">No post-quantum key exchange for browsers</td></tr>
+<tr><th scope="row"><a href="#host-4"><bdi>legacy.example.com</bdi>:443</a></th><td data-label="Protocol">TLS</td><td data-label="Verdict"><span class="v not-ready">Not ready</span></td><td data-label="Key exchange">None with TLSv1.3</td><td data-label="Main problem">TLSv1.3 not enabled</td></tr>
+<tr><th scope="row"><a href="#host-6"><bdi>build.example.com</bdi>:22</a></th><td data-label="Protocol">SSH</td><td data-label="Verdict"><span class="v not-ready">Not ready</span></td><td data-label="Key exchange">curve25519-sha256</td><td data-label="Main problem">No standard post-quantum SSH key exchange</td></tr>
+<tr><th scope="row"><a href="#host-7"><bdi>backup.example.com</bdi>:2222</a></th><td data-label="Protocol">SSH</td><td data-label="Verdict"><span class="v not-ready">Not ready</span></td><td data-label="Key exchange">curve25519-sha256</td><td data-label="Main problem">SSH post-quantum key exchange offered, but no exchange completes</td></tr>
+<tr><th scope="row"><a href="#host-9"><bdi>vpn2.example.com</bdi>:500</a></th><td data-label="Protocol">IKEv2</td><td data-label="Verdict"><span class="v not-ready">Not ready</span></td><td data-label="Key exchange">ECP-256</td><td data-label="Main problem">No post-quantum IKEv2 key exchange</td></tr>
+<tr><th scope="row"><a href="#host-1"><bdi>www.example.com</bdi>:443</a></th><td data-label="Protocol">TLS</td><td data-label="Verdict"><span class="v action-required">Action required</span></td><td data-label="Key exchange">X25519MLKEM768</td><td data-label="Main problem">P-256 CA key (Chrome, 15 March 2027)</td></tr>
+<tr><th scope="row"><a href="#host-14"><bdi>slow.example.com</bdi>:443</a></th><td data-label="Protocol">TLS</td><td data-label="Verdict"><span class="v inconclusive">Inconclusive</span></td><td data-label="Key exchange">Not known</td><td data-label="Main problem">The scan stopped early.</td></tr>
+<tr><th scope="row"><a href="#host-10"><bdi>old.example.com</bdi>:443</a></th><td data-label="Protocol">Not known</td><td data-label="Verdict"><span class="v unreachable">Unreachable</span></td><td data-label="Key exchange">Not known</td><td data-label="Main problem">Could not open a connection to host old.example.com (2001:db8::10) on port 443 (connect: Connection refused).</td></tr>
+<tr><th scope="row"><a href="#host-11"><bdi>[2001:db8::17]</bdi>:22</a></th><td data-label="Protocol">Not known</td><td data-label="Verdict"><span class="v unreachable">Unreachable</span></td><td data-label="Key exchange">Not known</td><td data-label="Main problem">Could not open a connection to host 2001:db8::17 (2001:db8::17) on port 22 (connect: Connection refused).</td></tr>
+<tr><th scope="row"><a href="#host-3"><bdi>internal-api.example.com</bdi>:8443</a></th><td data-label="Protocol">TLS</td><td data-label="Verdict"><span class="v key-exchange-ready">Key exchange ready</span></td><td data-label="Key exchange">X25519MLKEM768</td><td data-label="Main problem">Only ML-DSA certificates, so browsers are refused</td></tr>
+<tr><th scope="row"><a href="#host-5"><bdi>git.example.com</bdi>:22</a></th><td data-label="Protocol">SSH</td><td data-label="Verdict"><span class="v key-exchange-ready">Key exchange ready</span></td><td data-label="Key exchange">mlkem768x25519-sha256</td><td data-label="Main problem">SSH key exchange with SHA-1 or a small group</td></tr>
+<tr><th scope="row"><a href="#host-8"><bdi>vpn1.example.com</bdi>:500</a></th><td data-label="Protocol">IKEv2</td><td data-label="Verdict"><span class="v key-exchange-ready">Key exchange ready</span></td><td data-label="Key exchange">Curve25519 + ML-KEM-768</td><td data-label="Main problem">None</td></tr>
+<tr><th scope="row"><a href="#host-13"><bdi>pilot.example.com</bdi>:8443</a></th><td data-label="Protocol">TLS</td><td data-label="Verdict"><span class="v post-quantum">Post-quantum</span></td><td data-label="Key exchange">X25519MLKEM768</td><td data-label="Main problem">Only ML-DSA certificates, so browsers are refused</td></tr>
+<tr><th scope="row"><a href="#host-12"><bdi>mail.example.com</bdi>:993</a></th><td data-label="Protocol">TLS</td><td data-label="Verdict"><span class="v none">Not assessed</span></td><td data-label="Key exchange">Not assessed</td><td data-label="Main problem">Vulnerable to Heartbleed</td></tr>
+</tbody></table>
+<h2 id="details">Details</h2>
+<section class="host" id="host-2"><details><summary><h3><bdi>shop.example.com</bdi>:443</h3> <span class="soft">TLS</span> <span class="v not-ready">Not ready</span></summary>
+<div class="body">
+<p>No standard post-quantum key exchange. Traffic recorded today could be decrypted later.</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Server</dt><dd>Apache/2.4.62 (Debian)</dd>
+<dt>Protocols accepted</dt><dd>TLSv1.2, TLSv1.3</dd>
+<dt>Browsers negotiate</dt><dd>x25519</dd>
+<dt>At address</dt><dd>2001:db8::2: x25519</dd>
+<dt>At address</dt><dd>192.0.2.2: x25519</dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s fail">Fail</span><div><p>No standard post-quantum key exchange: recorded traffic is exposed to &#39;harvest now, decrypt later&#39;</p><p><strong>What to do:</strong> Enable X25519MLKEM768. This is the most urgent fix. OpenSSL 3.5 or later does so by default; if you set a group list yourself, add it there.</p><p class="soft small">Source: NSA PP-26-4956, action 2</p></div></li>
+<li><span class="s warn">Warning</span><div><p>Classical key exchange outside CNSA 1.0 is accepted: x25519 secp256r1 x25519 (TLSv1.2) secp256r1 (TLSv1.2)</p><p><strong>What to do:</strong> Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility.</p><p class="soft small">Source: NSA PP-26-4956, action 2</p></div></li>
+<li><span class="s warn">Warning</span><div><p>TLSv1.2 uses x25519 even for clients that prefer P-384</p><p><strong>What to do:</strong> Enable P-384 for key exchange and put it ahead of X25519 and P-256. This is an interim step for clients that can&#39;t use TLSv1.3.</p><p class="soft small">Source: Mozilla, 3 Dec 2026</p></div></li>
+<li><span class="s warn">Warning</span><div><p>The certificate chain for browsers does not verify: self-signed certificate</p><p><strong>What to do:</strong> Clients that check certificates will refuse to connect. Renew or reissue the certificate that fails.</p></div></li>
+<li><span class="s warn">Warning</span><div><p>The server&#39;s own key is EC P-256, below the CNSA 1.0 baseline</p><p><strong>What to do:</strong> At the next renewal use a P-384 or RSA-3072 key. This is an interim step, not a post-quantum one.</p><p class="soft small">Source: NSA PP-26-4956, action 4</p></div></li>
+<li><span class="s info">Info</span><div><p>TLSv1.2 is also enabled; sessions that use it are never post-quantum</p><p><strong>What to do:</strong> Plan to retire TLSv1.2 once your clients allow it. Until then limit it to ECDHE with AES-GCM.</p><p class="soft small">Source: NCSC, Using TLS to protect data</p></div></li>
+<li><span class="s info">Info</span><div><p>Accepted, but not NIST-approved on their own: x25519 ChaCha20-Poly1305</p><p><strong>What to do:</strong> Only matters if you must follow NIST rules, such as US federal systems. X25519 inside a hybrid with ML-KEM is fine.</p><p class="soft small">Source: NIST SP 800-52r2; SP 800-131A r3 draft</p></div></li>
+<li><span class="s info">Info</span><div><p>Certificates use classical signatures. This is not a &#39;decrypt later&#39; risk, but NIST deprecates them all after 2030, P-384 and RSA-3072 included, and disallows them after 2035</p><p><strong>What to do:</strong> Public sites: wait for Merkle Tree Certificates and automate renewal now. Private PKI: start an ML-DSA CA.</p><p class="soft small">Source: Chrome Security, 3 Dec 2026; NSA PP-26-4956, action 3; NIST IR 8547</p></div></li>
+<li><span class="s info">Info</span><div><p>NIST IR 8547 deadline for &#39;NIST post-quantum key exchange (FIPS 203)&#39; (by the end of 2035) is not met yet (3304 days left)</p><p><strong>What to do:</strong> Plan the change. See what is missing under &#39;Meets published guidance&#39;.</p><p class="soft small">Source: NIST IR 8547</p></div></li>
+<li><span class="s info">Info</span><div><p>NIST IR 8547 deadline for &#39;NIST post-quantum signatures (FIPS 204/205)&#39; (by the end of 2035) is not met yet (3304 days left)</p><p><strong>What to do:</strong> Plan the change. See what is missing under &#39;Meets published guidance&#39;.</p><p class="soft small">Source: NIST IR 8547</p></div></li>
+<li><span class="s pass">Pass</span><div><p>TLSv1.3 is enabled</p></div></li>
+<li><span class="s pass">Pass</span><div><p>No P-256 CA key in the chain (Chrome&#39;s 15 March 2027 change)</p></div></li>
+</ul>
+<h4>Configuration that fixes this</h4>
+<p><strong>Apache</strong>, in <code>/etc/apache2/mods-enabled/ssl.conf</code><br><span class="soft small">For: No post-quantum key exchange for browsers; Weak key exchange groups accepted</span></p>
+<p>Needs: OpenSSL 3.5 or later</p>
+<pre tabindex="0"><code>SSLProtocol -all +TLSv1.3 +TLSv1.2
+SSLOpenSSLConfCmd Groups X25519MLKEM768:X25519:P-384
+</code></pre>
+<p>To check it:</p>
+<pre tabindex="0"><code>openssl s_client -connect shop.example.com:443 -groups X25519MLKEM768 &lt;/dev/null</code></pre>
+<p class="soft small">Source: <a rel="noopener noreferrer" href="https://httpd.apache.org/docs/2.4/mod/mod_ssl.html#sslopensslconfcmd">https://httpd.apache.org/docs/2.4/mod/mod_ssl.html#sslopensslconfcmd</a></p>
+<h4>Key exchange groups accepted</h4>
+<ul class="algs">
+<li><code>x25519</code> <span class="soft small">Classical</span></li>
+<li><code>secp256r1</code> <span class="soft small">Classical</span></li>
+</ul>
+<h4>Certificate chain for browsers</h4>
+<p>Does not verify: self-signed certificate. The scanning computer does not trust it, so it is shown as the server sent it.</p>
+<table><thead><tr><th scope="col">Certificate</th><th scope="col">Key</th><th scope="col">Signed with</th></tr></thead>
+<tbody>
+<tr><th scope="row">p256</th><td data-label="Key">EC P-256</td><td data-label="Signed with">ecdsa-with-SHA256</td></tr>
+</tbody></table>
+<h4>Meets published guidance</h4>
+<table><thead><tr><th scope="col">Guidance</th><th scope="col">Met</th><th scope="col">What is missing</th></tr></thead>
+<tbody>
+<tr><th scope="row">NCSC post-quantum TLS key exchange</th><td data-label="Met">No</td><td data-label="What is missing">an ML-KEM-768 or ML-KEM-1024 group</td></tr>
+<tr><th scope="row">EU, BSI and ANSSI hybrid key exchange</th><td data-label="Met">No</td><td data-label="What is missing">a hybrid ML-KEM group</td></tr>
+<tr><th scope="row">Australia&#39;s ISM after 2030</th><td data-label="Met">No</td><td data-label="What is missing">TLSv1.2 and older disabled, an ML-KEM-1024 group, ML-DSA-87 certificate chain</td></tr>
+<tr><th scope="row">NIST post-quantum key exchange (FIPS 203)</th><td data-label="Met">No</td><td data-label="What is missing">an ML-KEM group</td></tr>
+<tr><th scope="row">NIST post-quantum signatures (FIPS 204/205)</th><td data-label="Met">No</td><td data-label="What is missing">ML-DSA or SLH-DSA certificate chain</td></tr>
+<tr><th scope="row">Chrome from 15 March 2027 (no P-256 CA)</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">NSA CNSA 1.0 (interim, classical)</th><td data-label="Met">No</td><td data-label="What is missing">P-384 or DH-3072 key exchange preferred on TLSv1.3, SHA-384 handshake signature on TLSv1.3, P-384 or RSA-3072 server key, SHA-384 certificate signatures, certificate key usage as in the CNSA profile, a CRL or OCSP address in the certificate, P-384 or DH-3072 key exchange preferred on TLSv1.2</td></tr>
+<tr><th scope="row">NSA CNSA 2.0 (National Security Systems)</th><td data-label="Met">No</td><td data-label="What is missing">pure ML-KEM-1024 key exchange, ML-DSA-87 certificate chain, TLSv1.2 disabled or limited to CNSA 1.0</td></tr>
+</tbody></table>
+<h4>Deadlines of NIST IR 8547</h4>
+<table><thead><tr><th scope="col">Requirement</th><th scope="col">Due</th><th scope="col">Status</th></tr></thead>
+<tbody>
+<tr><th scope="row">NIST post-quantum key exchange (FIPS 203)</th><td data-label="Due">by the end of 2035</td><td data-label="Status">Due, 3304 days left</td></tr>
+<tr><th scope="row">NIST post-quantum signatures (FIPS 204/205)</th><td data-label="Due">by the end of 2035</td><td data-label="Status">Due, 3304 days left</td></tr>
+</tbody></table>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-4"><details><summary><h3><bdi>legacy.example.com</bdi>:443</h3> <span class="soft">TLS</span> <span class="v not-ready">Not ready</span></summary>
+<div class="body">
+<p>No standard post-quantum key exchange. Traffic recorded today could be decrypted later.</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Protocols accepted</dt><dd>TLSv1.2</dd>
+<dt>At address</dt><dd>2001:db8::4: no TLSv1.3</dd>
+<dt>At address</dt><dd>192.0.2.4: no TLSv1.3</dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s fail">Fail</span><div><p>TLSv1.3 is not available</p><p><strong>What to do:</strong> Enable TLSv1.3. It is the only version that supports post-quantum key exchange.</p><p class="soft small">Source: NSA PP-26-4956, action 2</p></div></li>
+<li><span class="s warn">Warning</span><div><p>TLSv1.2 accepts key exchange that is now forbidden: RSA (one stolen or broken key decrypts all recorded sessions) DHE</p><p><strong>What to do:</strong> Limit TLSv1.2 to ECDHE cipher suites.</p><p class="soft small">Source: RFC 10015</p></div></li>
+<li><span class="s warn">Warning</span><div><p>Classical key exchange outside CNSA 1.0 is accepted: secp256r1 (TLSv1.2)</p><p><strong>What to do:</strong> Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility.</p><p class="soft small">Source: NSA PP-26-4956, action 2</p></div></li>
+<li><span class="s warn">Warning</span><div><p>The server&#39;s own key is RSA 2048, below the CNSA 1.0 baseline</p><p><strong>What to do:</strong> At the next renewal use a P-384 or RSA-3072 key. This is an interim step, not a post-quantum one.</p><p class="soft small">Source: NSA PP-26-4956, action 4</p></div></li>
+<li><span class="s info">Info</span><div><p>Certificates use classical signatures. This is not a &#39;decrypt later&#39; risk, but NIST deprecates them all after 2030, P-384 and RSA-3072 included, and disallows them after 2035</p><p><strong>What to do:</strong> Public sites: wait for Merkle Tree Certificates and automate renewal now. Private PKI: start an ML-DSA CA.</p><p class="soft small">Source: Chrome Security, 3 Dec 2026; NSA PP-26-4956, action 3; NIST IR 8547</p></div></li>
+<li><span class="s info">Info</span><div><p>NIST IR 8547 deadline for &#39;NIST post-quantum key exchange (FIPS 203)&#39; (by the end of 2035) is not met yet (3304 days left)</p><p><strong>What to do:</strong> Plan the change. See what is missing under &#39;Meets published guidance&#39;.</p><p class="soft small">Source: NIST IR 8547</p></div></li>
+<li><span class="s info">Info</span><div><p>NIST IR 8547 deadline for &#39;NIST post-quantum signatures (FIPS 204/205)&#39; (by the end of 2035) is not met yet (3304 days left)</p><p><strong>What to do:</strong> Plan the change. See what is missing under &#39;Meets published guidance&#39;.</p><p class="soft small">Source: NIST IR 8547</p></div></li>
+<li><span class="s pass">Pass</span><div><p>TLSv1.2 uses P-384 key exchange for clients that prefer it</p></div></li>
+<li><span class="s pass">Pass</span><div><p>No P-256 CA key in the chain (Chrome&#39;s 15 March 2027 change)</p></div></li>
+<li><span class="s pass">Pass</span><div><p>The certificate is valid for 31 days, within the 47-day limit that public CAs reach in March 2029</p></div></li>
+</ul>
+<h4>Certificate chain for browsers</h4>
+<p>It ends in a root that the scanning computer trusts.</p>
+<table><thead><tr><th scope="col">Certificate</th><th scope="col">Key</th><th scope="col">Signed with</th></tr></thead>
+<tbody>
+<tr><th scope="row">rsa</th><td data-label="Key">RSA 2048</td><td data-label="Signed with">sha256WithRSAEncryption</td></tr>
+</tbody></table>
+<h4>Meets published guidance</h4>
+<table><thead><tr><th scope="col">Guidance</th><th scope="col">Met</th><th scope="col">What is missing</th></tr></thead>
+<tbody>
+<tr><th scope="row">NCSC post-quantum TLS key exchange</th><td data-label="Met">No</td><td data-label="What is missing">TLSv1.3, an ML-KEM-768 or ML-KEM-1024 group</td></tr>
+<tr><th scope="row">EU, BSI and ANSSI hybrid key exchange</th><td data-label="Met">No</td><td data-label="What is missing">TLSv1.3, a hybrid ML-KEM group</td></tr>
+<tr><th scope="row">Australia&#39;s ISM after 2030</th><td data-label="Met">No</td><td data-label="What is missing">TLSv1.3, TLSv1.2 and older disabled, an ML-KEM-1024 group, ML-DSA-87 certificate chain</td></tr>
+<tr><th scope="row">NIST post-quantum key exchange (FIPS 203)</th><td data-label="Met">No</td><td data-label="What is missing">TLSv1.3, an ML-KEM group</td></tr>
+<tr><th scope="row">NIST post-quantum signatures (FIPS 204/205)</th><td data-label="Met">No</td><td data-label="What is missing">ML-DSA or SLH-DSA certificate chain</td></tr>
+<tr><th scope="row">Chrome from 15 March 2027 (no P-256 CA)</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">NSA CNSA 1.0 (interim, classical)</th><td data-label="Met">No</td><td data-label="What is missing">P-384 or RSA-3072 server key, SHA-384 certificate signatures, certificate key usage as in the CNSA profile, a CRL or OCSP address in the certificate</td></tr>
+<tr><th scope="row">NSA CNSA 2.0 (National Security Systems)</th><td data-label="Met">No</td><td data-label="What is missing">TLSv1.3, pure ML-KEM-1024 key exchange, ML-DSA-87 certificate chain, TLSv1.2 disabled or limited to CNSA 1.0</td></tr>
+</tbody></table>
+<h4>Deadlines of NIST IR 8547</h4>
+<table><thead><tr><th scope="col">Requirement</th><th scope="col">Due</th><th scope="col">Status</th></tr></thead>
+<tbody>
+<tr><th scope="row">NIST post-quantum key exchange (FIPS 203)</th><td data-label="Due">by the end of 2035</td><td data-label="Status">Due, 3304 days left</td></tr>
+<tr><th scope="row">NIST post-quantum signatures (FIPS 204/205)</th><td data-label="Due">by the end of 2035</td><td data-label="Status">Due, 3304 days left</td></tr>
+</tbody></table>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-6"><details><summary><h3><bdi>build.example.com</bdi>:22</h3> <span class="soft">SSH</span> <span class="v not-ready">Not ready</span></summary>
+<div class="body">
+<p>Not ready: no post-quantum key exchange</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Server</dt><dd>SSH-2.0-OpenSSH_8.9</dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s fail">Fail</span><div><p>No post-quantum key exchange: recorded sessions are exposed to &#39;harvest now, decrypt later&#39;</p><p><strong>What to do:</strong> Enable mlkem768x25519-sha256. OpenSSH 9.9 or later supports it and 10.0 makes it the default; if you set KexAlgorithms yourself, add it there.</p><p class="soft small">Source: NSA PP-26-4956, action 2</p></div></li>
+<li><span class="s warn">Warning</span><div><p>Host key algorithms with SHA-1 or DSA are offered: ssh-rsa</p><p><strong>What to do:</strong> Remove these from HostKeyAlgorithms; use ssh-ed25519 or rsa-sha2-512.</p><p class="soft small">Source: RFC 8332; RFC 9142</p></div></li>
+<li><span class="s info">Info</span><div><p>Host keys use classical signatures</p><p><strong>What to do:</strong> Nothing to do yet: ML-DSA host keys are still Internet-Drafts (OpenSSH 10.4 and later can use ssh-mldsa44-ed25519@openssh.com, experimentally). Forged host keys only matter once a quantum computer exists, unlike recorded traffic.</p></div></li>
+<li><span class="s info">Info</span><div><p>The server says it is OpenSSH 8.9, which has no ML-KEM key exchange</p><p><strong>What to do:</strong> Upgrade OpenSSH: 9.9 adds mlkem768x25519-sha256 and 10.0 makes it the default. Some Linux distributions backport it into older versions, so check your vendor&#39;s packages too.</p></div></li>
+</ul>
+<h4>Key exchange methods offered</h4>
+<ul class="algs">
+<li><code>curve25519-sha256</code> <span class="soft small">Classical</span></li>
+</ul>
+<h4>Host key types offered</h4>
+<ul class="algs">
+<li><code>ssh-ed25519</code> <span class="soft small">Classical</span></li>
+<li><code>ssh-rsa</code> <span class="soft small">Weak</span></li>
+</ul>
+<h4>Ciphers offered</h4>
+<ul class="algs">
+<li><code>aes256-gcm@openssh.com</code></li>
+</ul>
+<h4>MACs offered</h4>
+<ul class="algs">
+<li><code>hmac-sha2-256</code></li>
+</ul>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-7"><details><summary><h3><bdi>backup.example.com</bdi>:2222</h3> <span class="soft">SSH</span> <span class="v not-ready">Not ready</span></summary>
+<div class="body">
+<p>Not ready: no post-quantum key exchange</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Server</dt><dd>SSH-2.0-x</dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s fail">Fail</span><div><p>mlkem768x25519-sha256 is offered, but no exchange with it completes, while a classical one does (the host key&#39;s signature doesn&#39;t match the exchange)</p><p><strong>What to do:</strong> Check the SSH server and anything in front of it: clients that choose it can&#39;t connect, and it is not counted here.</p><p class="soft small">Source: RFC 10042</p></div></li>
+<li><span class="s fail">Fail</span><div><p>No post-quantum key exchange: recorded sessions are exposed to &#39;harvest now, decrypt later&#39;</p><p><strong>What to do:</strong> Enable mlkem768x25519-sha256. OpenSSH 9.9 or later supports it and 10.0 makes it the default; if you set KexAlgorithms yourself, add it there.</p><p class="soft small">Source: NSA PP-26-4956, action 2</p></div></li>
+<li><span class="s info">Info</span><div><p>Host keys use classical signatures</p><p><strong>What to do:</strong> Nothing to do yet: ML-DSA host keys are still Internet-Drafts (OpenSSH 10.4 and later can use ssh-mldsa44-ed25519@openssh.com, experimentally). Forged host keys only matter once a quantum computer exists, unlike recorded traffic.</p></div></li>
+</ul>
+<h4>Key exchange methods offered</h4>
+<ul class="algs">
+<li><code>mlkem768x25519-sha256</code> <span class="soft small">Post-quantum (ML-KEM)</span></li>
+<li><code>curve25519-sha256</code> <span class="soft small">Classical</span></li>
+</ul>
+<h4>Tested with a complete exchange</h4>
+<table><thead><tr><th scope="col">Algorithm</th><th scope="col">Result</th><th scope="col">Details</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>mlkem768x25519-sha256</code></th><td data-label="Result">Failed: no exchange completes</td><td data-label="Details">the host key&#39;s signature doesn&#39;t match the exchange</td></tr>
+</tbody></table>
+<h4>Host key types offered</h4>
+<ul class="algs">
+<li><code>ssh-ed25519</code> <span class="soft small">Classical</span></li>
+</ul>
+<h4>Ciphers offered</h4>
+<ul class="algs">
+<li><code>aes256-gcm@openssh.com</code></li>
+</ul>
+<h4>MACs offered</h4>
+<ul class="algs">
+<li><code>hmac-sha2-256</code></li>
+</ul>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-9"><details><summary><h3><bdi>vpn2.example.com</bdi>:500</h3> <span class="soft">IKEv2</span> <span class="v not-ready">Not ready</span></summary>
+<div class="body">
+<p>Not ready: no post-quantum key exchange</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Encryption</dt><dd>AES-CBC-256</dd>
+<dt>PRF</dt><dd>HMAC-SHA2-256</dd>
+<dt>Integrity</dt><dd>HMAC-SHA2-256-128</dd>
+<dt>Key exchange</dt><dd>ECP-256</dd>
+<dt>IKE_INTERMEDIATE</dt><dd>Not announced</dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s fail">Fail</span><div><p>No ML-KEM key exchange: IPsec keys agreed today are exposed to &#39;harvest now, decrypt later&#39;. The responder doesn&#39;t announce IKE_INTERMEDIATE, which additional key exchanges need</p><p><strong>What to do:</strong> Add ML-KEM as an additional key exchange (RFC 9370). With strongSwan 6 or later, for example: proposals = aes256gcm16-prfsha384-x25519-ke1_mlkem768.</p><p class="soft small">Source: draft-ietf-ipsecme-ikev2-mlkem; RFC 9370; NSA PP-26-4956, action 2</p></div></li>
+</ul>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-1"><details><summary><h3><bdi>www.example.com</bdi>:443</h3> <span class="soft">TLS</span> <span class="v action-required">Action required</span></summary>
+<div class="body">
+<p>Post-quantum key exchange works, but something else needs fixing now.</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Server</dt><dd>nginx/1.28.0</dd>
+<dt>Platform</dt><dd>Cloudflare</dd>
+<dt>Protocols accepted</dt><dd>TLSv1.2, TLSv1.3</dd>
+<dt>Browsers negotiate</dt><dd>X25519MLKEM768</dd>
+<dt>At address</dt><dd>2001:db8::1: X25519MLKEM768</dd>
+<dt>At address</dt><dd>192.0.2.1: X25519MLKEM768</dd>
+<dt>Origin server</dt><dd>203.0.113.10: x25519</dd>
+<dt>HTTP/3 (QUIC)</dt><dd>X25519MLKEM768</dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s fail">Fail</span><div><p>A CA key in the chain is P-256: Example Issuing CA 2. Chrome stops trusting such chains on 15 March 2027</p><p><strong>What to do:</strong> Ask your CA for a chain with RSA or P-384 CA keys, and renew before the date.</p><p class="soft small">Source: Chrome Security, 3 Dec 2026</p></div></li>
+<li><span class="s warn">Warning</span><div><p>TLSv1.2 accepts key exchange that is now forbidden: RSA (one stolen or broken key decrypts all recorded sessions) DHE</p><p><strong>What to do:</strong> Limit TLSv1.2 to ECDHE cipher suites.</p><p class="soft small">Source: RFC 10015</p></div></li>
+<li><span class="s warn">Warning</span><div><p>Classical key exchange outside CNSA 1.0 is accepted: x25519 secp256r1 x448 ffdhe2048 secp256r1 (TLSv1.2)</p><p><strong>What to do:</strong> Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility.</p><p class="soft small">Source: NSA PP-26-4956, action 2</p></div></li>
+<li><span class="s warn">Warning</span><div><p>The server&#39;s own key is RSA 2048, below the CNSA 1.0 baseline</p><p><strong>What to do:</strong> At the next renewal use a P-384 or RSA-3072 key. This is an interim step, not a post-quantum one.</p><p class="soft small">Source: NSA PP-26-4956, action 4</p></div></li>
+<li><span class="s info">Info</span><div><p>TLSv1.2 is also enabled; sessions that use it are never post-quantum</p><p><strong>What to do:</strong> Plan to retire TLSv1.2 once your clients allow it. Until then limit it to ECDHE with AES-GCM.</p><p class="soft small">Source: NCSC, Using TLS to protect data</p></div></li>
+<li><span class="s info">Info</span><div><p>Clients without post-quantum support can still connect using classical key exchange</p><p><strong>What to do:</strong> Keep this for public services. On internal services you control, remove classical groups.</p><p class="soft small">Source: NCSC, Using TLS to protect data; NSA PP-26-4956, action 5</p></div></li>
+<li><span class="s info">Info</span><div><p>Accepted, but not NIST-approved on their own: x25519 x448 ChaCha20-Poly1305</p><p><strong>What to do:</strong> Only matters if you must follow NIST rules, such as US federal systems. X25519 inside a hybrid with ML-KEM is fine.</p><p class="soft small">Source: NIST SP 800-52r2; SP 800-131A r3 draft</p></div></li>
+<li><span class="s info">Info</span><div><p>Certificates use classical signatures. This is not a &#39;decrypt later&#39; risk, but NIST deprecates them all after 2030, P-384 and RSA-3072 included, and disallows them after 2035</p><p><strong>What to do:</strong> Public sites: wait for Merkle Tree Certificates and automate renewal now. Private PKI: start an ML-DSA CA.</p><p class="soft small">Source: Chrome Security, 3 Dec 2026; NSA PP-26-4956, action 3; NIST IR 8547</p></div></li>
+<li><span class="s info">Info</span><div><p>NIST IR 8547 deadline for &#39;NIST post-quantum signatures (FIPS 204/205)&#39; (by the end of 2035) is not met yet (3304 days left)</p><p><strong>What to do:</strong> Plan the change. See what is missing under &#39;Meets published guidance&#39;.</p><p class="soft small">Source: NIST IR 8547</p></div></li>
+<li><span class="s pass">Pass</span><div><p>TLSv1.3 is enabled</p></div></li>
+<li><span class="s pass">Pass</span><div><p>Current browsers negotiate post-quantum key exchange (X25519MLKEM768)</p></div></li>
+<li><span class="s pass">Pass</span><div><p>TLSv1.2 uses P-384 key exchange for clients that prefer it</p></div></li>
+<li><span class="s pass">Pass</span><div><p>The certificate is valid for 31 days, within the 47-day limit that public CAs reach in March 2029</p></div></li>
+<li><span class="s pass">Pass</span><div><p>Malformed X25519MLKEM768 key shares are rejected (3 of 3 cases could be tested)</p></div></li>
+</ul>
+<h4>Key exchange groups accepted</h4>
+<ul class="algs">
+<li><code>X25519MLKEM768</code> <span class="soft small">Hybrid post-quantum</span></li>
+<li><code>x25519</code> <span class="soft small">Classical</span></li>
+<li><code>secp256r1</code> <span class="soft small">Classical</span></li>
+<li><code>secp384r1</code> <span class="soft small">Classical</span></li>
+<li><code>secp521r1</code> <span class="soft small">Classical</span></li>
+<li><code>x448</code> <span class="soft small">Classical</span></li>
+<li><code>ffdhe2048</code> <span class="soft small">Classical</span></li>
+<li><code>ffdhe3072</code> <span class="soft small">Classical</span></li>
+</ul>
+<h4>Malformed hybrid key shares</h4>
+<table><caption>A correct server refuses each of these.</caption><thead><tr><th scope="col">Key share</th><th scope="col">Reply</th><th scope="col">TLS alert</th></tr></thead>
+<tbody>
+<tr><th scope="row">Invalid ML-KEM key</th><td data-label="Reply">Refused</td><td data-label="TLS alert">illegal_parameter</td></tr>
+<tr><th scope="row">One byte short</th><td data-label="Reply">Refused</td><td data-label="TLS alert">illegal_parameter</td></tr>
+<tr><th scope="row">All-zero X25519 key</th><td data-label="Reply">Accepted, which it should not be</td><td data-label="TLS alert">None</td></tr>
+</tbody></table>
+<h4>Certificate chain for browsers</h4>
+<p>It ends in a root that the scanning computer trusts.</p>
+<table><thead><tr><th scope="col">Certificate</th><th scope="col">Key</th><th scope="col">Signed with</th></tr></thead>
+<tbody>
+<tr><th scope="row">rsa</th><td data-label="Key">RSA 2048</td><td data-label="Signed with">sha256WithRSAEncryption</td></tr>
+<tr><th scope="row">CN=Example Issuing CA 2, O=Example Trust</th><td data-label="Key">EC P-256</td><td data-label="Signed with">ecdsa-with-SHA384</td></tr>
+<tr><th scope="row">CN=Example Root, O=Example Trust</th><td data-label="Key">EC P-384</td><td data-label="Signed with">ecdsa-with-SHA384</td></tr>
+</tbody></table>
+<h4>Meets published guidance</h4>
+<table><thead><tr><th scope="col">Guidance</th><th scope="col">Met</th><th scope="col">What is missing</th></tr></thead>
+<tbody>
+<tr><th scope="row">NCSC post-quantum TLS key exchange</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">EU, BSI and ANSSI hybrid key exchange</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">Australia&#39;s ISM after 2030</th><td data-label="Met">No</td><td data-label="What is missing">TLSv1.2 and older disabled, an ML-KEM-1024 group, ML-DSA-87 certificate chain</td></tr>
+<tr><th scope="row">NIST post-quantum key exchange (FIPS 203)</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">NIST post-quantum signatures (FIPS 204/205)</th><td data-label="Met">No</td><td data-label="What is missing">ML-DSA or SLH-DSA certificate chain</td></tr>
+<tr><th scope="row">Chrome from 15 March 2027 (no P-256 CA)</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">NSA CNSA 1.0 (interim, classical)</th><td data-label="Met">No</td><td data-label="What is missing">P-384 or DH-3072 key exchange preferred on TLSv1.3, P-384 or RSA-3072 server key, SHA-384 certificate signatures, certificate key usage as in the CNSA profile, a CRL or OCSP address in the certificate</td></tr>
+<tr><th scope="row">NSA CNSA 2.0 (National Security Systems)</th><td data-label="Met">No</td><td data-label="What is missing">pure ML-KEM-1024 key exchange, ML-DSA-87 certificate chain, TLSv1.2 disabled or limited to CNSA 1.0</td></tr>
+</tbody></table>
+<h4>Deadlines of NIST IR 8547</h4>
+<table><thead><tr><th scope="col">Requirement</th><th scope="col">Due</th><th scope="col">Status</th></tr></thead>
+<tbody>
+<tr><th scope="row">NIST post-quantum key exchange (FIPS 203)</th><td data-label="Due">by the end of 2035</td><td data-label="Status">Overdue by 12 days</td></tr>
+<tr><th scope="row">NIST post-quantum signatures (FIPS 204/205)</th><td data-label="Due">by the end of 2035</td><td data-label="Status">Due, 3304 days left</td></tr>
+</tbody></table>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-14"><details><summary><h3><bdi>slow.example.com</bdi>:443</h3> <span class="soft">TLS</span> <span class="v inconclusive">Inconclusive</span></summary>
+<div class="body">
+<p>Too little could be checked for a verdict. Scan again.</p>
+<h4>Errors</h4>
+<ul>
+<li>The scan stopped early.</li>
+</ul>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:12Z">15 December 2026, 13:18 UTC</time></dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s warn">Warning</span><div><p>3 tests got no answer, even when repeated</p><p><strong>What to do:</strong> Scan again with --sleep=500.</p></div></li>
+</ul>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-10"><details><summary><h3><bdi>old.example.com</bdi>:443</h3> <span class="soft">Not known</span> <span class="v unreachable">Unreachable</span></summary>
+<div class="body">
+<p>No connection could be made, so nothing is known.</p>
+<h4>Errors</h4>
+<ul>
+<li>Could not open a connection to host old.example.com (2001:db8::10) on port 443 (connect: Connection refused).</li>
+<li>Could not open a connection to host old.example.com (192.0.2.10) on port 443 (connect: Connection refused).</li>
+</ul>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+</dl>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-11"><details><summary><h3><bdi>[2001:db8::17]</bdi>:22</h3> <span class="soft">Not known</span> <span class="v unreachable">Unreachable</span></summary>
+<div class="body">
+<p>No connection could be made, so nothing is known.</p>
+<h4>Errors</h4>
+<ul>
+<li>Could not open a connection to host 2001:db8::17 (2001:db8::17) on port 22 (connect: Connection refused).</li>
+</ul>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+</dl>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-3"><details><summary><h3><bdi>internal-api.example.com</bdi>:8443</h3> <span class="soft">TLS</span> <span class="v key-exchange-ready">Key exchange ready</span></summary>
+<div class="body">
+<p>Traffic is protected against later decryption. Certificates or host keys are still classical.</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Protocols accepted</dt><dd>TLSv1.3</dd>
+<dt>At address</dt><dd>2001:db8::3: no connection</dd>
+<dt>At address</dt><dd>192.0.2.3: no connection</dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s warn">Warning</span><div><p>Only clients that offer ML-DSA signatures can connect, so browsers are refused. Their key exchange would be accepted</p><p><strong>What to do:</strong> If browsers or other clients without ML-DSA must connect, also serve an RSA or ECDSA certificate; the server picks one by what the client offers. Otherwise check that every client supports ML-DSA.</p></div></li>
+<li><span class="s warn">Warning</span><div><p>Classical key exchange outside CNSA 1.0 is accepted: x25519 secp256r1 x448 ffdhe2048</p><p><strong>What to do:</strong> Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility.</p><p class="soft small">Source: NSA PP-26-4956, action 2</p></div></li>
+<li><span class="s warn">Warning</span><div><p>The certificate chain for ML-DSA clients does not verify: self-signed certificate</p><p><strong>What to do:</strong> Clients that check certificates will refuse to connect. Renew or reissue the certificate that fails.</p></div></li>
+<li><span class="s info">Info</span><div><p>Clients without post-quantum support can still connect using classical key exchange</p><p><strong>What to do:</strong> Keep this for public services. On internal services you control, remove classical groups.</p><p class="soft small">Source: NCSC, Using TLS to protect data; NSA PP-26-4956, action 5</p></div></li>
+<li><span class="s info">Info</span><div><p>Accepted, but not NIST-approved on their own: x25519 x448 ChaCha20-Poly1305</p><p><strong>What to do:</strong> Only matters if you must follow NIST rules, such as US federal systems. X25519 inside a hybrid with ML-KEM is fine.</p><p class="soft small">Source: NIST SP 800-52r2; SP 800-131A r3 draft</p></div></li>
+<li><span class="s pass">Pass</span><div><p>TLSv1.3 is enabled</p></div></li>
+<li><span class="s pass">Pass</span><div><p>No P-256 CA key in the chain (Chrome&#39;s 15 March 2027 change)</p></div></li>
+<li><span class="s pass">Pass</span><div><p>A post-quantum certificate chain is available (ML-DSA-65)</p></div></li>
+<li><span class="s pass">Pass</span><div><p>Malformed X25519MLKEM768 key shares are rejected (3 of 3 cases could be tested)</p></div></li>
+<li><span class="s pass">Pass</span><div><p>Every NIST IR 8547 deadline is met (NIST post-quantum key exchange (FIPS 203); NIST post-quantum signatures (FIPS 204/205))</p></div></li>
+</ul>
+<h4>Key exchange groups accepted</h4>
+<ul class="algs">
+<li><code>X25519MLKEM768</code> <span class="soft small">Hybrid post-quantum</span></li>
+<li><code>x25519</code> <span class="soft small">Classical</span></li>
+<li><code>secp256r1</code> <span class="soft small">Classical</span></li>
+<li><code>secp384r1</code> <span class="soft small">Classical</span></li>
+<li><code>secp521r1</code> <span class="soft small">Classical</span></li>
+<li><code>x448</code> <span class="soft small">Classical</span></li>
+<li><code>ffdhe2048</code> <span class="soft small">Classical</span></li>
+<li><code>ffdhe3072</code> <span class="soft small">Classical</span></li>
+</ul>
+<h4>Malformed hybrid key shares</h4>
+<table><caption>A correct server refuses each of these.</caption><thead><tr><th scope="col">Key share</th><th scope="col">Reply</th><th scope="col">TLS alert</th></tr></thead>
+<tbody>
+<tr><th scope="row">Invalid ML-KEM key</th><td data-label="Reply">Refused</td><td data-label="TLS alert">illegal_parameter</td></tr>
+<tr><th scope="row">One byte short</th><td data-label="Reply">Refused</td><td data-label="TLS alert">illegal_parameter</td></tr>
+<tr><th scope="row">All-zero X25519 key</th><td data-label="Reply">Refused</td><td data-label="TLS alert">illegal_parameter</td></tr>
+</tbody></table>
+<h4>Certificate chain for ML-DSA clients</h4>
+<p>Does not verify: self-signed certificate. The scanning computer does not trust it, so it is shown as the server sent it.</p>
+<table><thead><tr><th scope="col">Certificate</th><th scope="col">Key</th><th scope="col">Signed with</th></tr></thead>
+<tbody>
+<tr><th scope="row">mldsa</th><td data-label="Key">ML-DSA-65</td><td data-label="Signed with">ML-DSA-65</td></tr>
+</tbody></table>
+<h4>Meets published guidance</h4>
+<table><thead><tr><th scope="col">Guidance</th><th scope="col">Met</th><th scope="col">What is missing</th></tr></thead>
+<tbody>
+<tr><th scope="row">NCSC post-quantum TLS key exchange</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">EU, BSI and ANSSI hybrid key exchange</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">Australia&#39;s ISM after 2030</th><td data-label="Met">No</td><td data-label="What is missing">an ML-KEM-1024 group, ML-DSA-87 certificate chain</td></tr>
+<tr><th scope="row">NIST post-quantum key exchange (FIPS 203)</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">NIST post-quantum signatures (FIPS 204/205)</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">Chrome from 15 March 2027 (no P-256 CA)</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">NSA CNSA 1.0 (interim, classical)</th><td data-label="Met">No</td><td data-label="What is missing">CNSA 1.0 algorithms on TLSv1.3</td></tr>
+<tr><th scope="row">NSA CNSA 2.0 (National Security Systems)</th><td data-label="Met">No</td><td data-label="What is missing">pure ML-KEM-1024 key exchange, ML-DSA-87 certificate chain</td></tr>
+</tbody></table>
+<h4>Deadlines of NIST IR 8547</h4>
+<table><thead><tr><th scope="col">Requirement</th><th scope="col">Due</th><th scope="col">Status</th></tr></thead>
+<tbody>
+<tr><th scope="row">NIST post-quantum key exchange (FIPS 203)</th><td data-label="Due">by the end of 2035</td><td data-label="Status">Met</td></tr>
+<tr><th scope="row">NIST post-quantum signatures (FIPS 204/205)</th><td data-label="Due">by the end of 2035</td><td data-label="Status">Met</td></tr>
+</tbody></table>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-5"><details><summary><h3><bdi>git.example.com</bdi>:22</h3> <span class="soft">SSH</span> <span class="v key-exchange-ready">Key exchange ready</span></summary>
+<div class="body">
+<p>Key exchange is post-quantum; host keys are still classical</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Server</dt><dd>SSH-2.0-OpenSSH_10.5</dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s warn">Warning</span><div><p>Key exchange with SHA-1 or a 1024-bit group is offered: diffie-hellman-group14-sha1</p><p><strong>What to do:</strong> Remove these from KexAlgorithms.</p><p class="soft small">Source: RFC 9142</p></div></li>
+<li><span class="s info">Info</span><div><p>Clients without post-quantum support can still connect using classical key exchange</p><p><strong>What to do:</strong> Keep this while some clients lack post-quantum key exchange; remove it on systems where every client has it.</p></div></li>
+<li><span class="s info">Info</span><div><p>Host keys use classical signatures</p><p><strong>What to do:</strong> Nothing to do yet: ML-DSA host keys are still Internet-Drafts (OpenSSH 10.4 and later can use ssh-mldsa44-ed25519@openssh.com, experimentally). Forged host keys only matter once a quantum computer exists, unlike recorded traffic.</p></div></li>
+<li><span class="s pass">Pass</span><div><p>Post-quantum key exchange is offered: mlkem768x25519-sha256. A complete mlkem768x25519-sha256 exchange was signed by the ssh-ed25519 host key</p></div></li>
+</ul>
+<h4>Key exchange methods offered</h4>
+<ul class="algs">
+<li><code>mlkem768x25519-sha256</code> <span class="soft small">Post-quantum (ML-KEM)</span></li>
+<li><code>curve25519-sha256</code> <span class="soft small">Classical</span></li>
+<li><code>diffie-hellman-group14-sha1</code> <span class="soft small">Weak</span></li>
+</ul>
+<h4>Tested with a complete exchange</h4>
+<table><thead><tr><th scope="col">Algorithm</th><th scope="col">Result</th><th scope="col">Details</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>mlkem768x25519-sha256</code></th><td data-label="Result">Proven: a complete exchange worked</td><td data-label="Details">Signed by the ssh-ed25519 host key</td></tr>
+<tr><th scope="row"><code>ssh-mldsa44-ed25519@openssh.com</code></th><td data-label="Result">Not verified: no exchange could be completed either way</td><td data-label="Details"></td></tr>
+</tbody></table>
+<h4>Host key types offered</h4>
+<ul class="algs">
+<li><code>ssh-ed25519</code> <span class="soft small">Classical</span></li>
+</ul>
+<h4>Ciphers offered</h4>
+<ul class="algs">
+<li><code>aes256-gcm@openssh.com</code></li>
+</ul>
+<h4>MACs offered</h4>
+<ul class="algs">
+<li><code>hmac-sha2-256</code></li>
+</ul>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-8"><details><summary><h3><bdi>vpn1.example.com</bdi>:500</h3> <span class="soft">IKEv2</span> <span class="v key-exchange-ready">Key exchange ready</span></summary>
+<div class="body">
+<p>Key exchange is post-quantum; authentication was not tested</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Encryption</dt><dd>AES-GCM-16-256</dd>
+<dt>PRF</dt><dd>HMAC-SHA2-384</dd>
+<dt>Key exchange</dt><dd>Curve25519</dd>
+<dt>Additional key exchange</dt><dd>ML-KEM-768</dd>
+<dt>IKE_INTERMEDIATE</dt><dd>Supported</dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s pass">Pass</span><div><p>IKEv2 negotiates ML-KEM-768 as additional key exchange 1, after Curve25519 (RFC 9370). The responder&#39;s IKE_AUTH response was protected with keys from it</p></div></li>
+</ul>
+<h4>Tested with a complete exchange</h4>
+<table><thead><tr><th scope="col">Algorithm</th><th scope="col">Result</th><th scope="col">Details</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>ML-KEM-768</code></th><td data-label="Result">Proven: a complete exchange worked</td><td data-label="Details"></td></tr>
+</tbody></table>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-13"><details><summary><h3><bdi>pilot.example.com</bdi>:8443</h3> <span class="soft">TLS</span> <span class="v post-quantum">Post-quantum</span></summary>
+<div class="body">
+<p>Key exchange and authentication are both post-quantum.</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Protocols accepted</dt><dd>TLSv1.3</dd>
+<dt>At address</dt><dd>2001:db8::3: no connection</dd>
+<dt>At address</dt><dd>192.0.2.3: no connection</dd>
+</dl>
+<h4>Findings</h4>
+<ul class="findings">
+<li><span class="s warn">Warning</span><div><p>Only clients that offer ML-DSA signatures can connect, so browsers are refused. Their key exchange would be accepted</p><p><strong>What to do:</strong> If browsers or other clients without ML-DSA must connect, also serve an RSA or ECDSA certificate; the server picks one by what the client offers. Otherwise check that every client supports ML-DSA.</p></div></li>
+<li><span class="s warn">Warning</span><div><p>Classical key exchange outside CNSA 1.0 is accepted: x25519 secp256r1 x448 ffdhe2048</p><p><strong>What to do:</strong> Keep P-384 as the classical fallback and remove these when your clients allow. NCSC still accepts P-256 for compatibility.</p><p class="soft small">Source: NSA PP-26-4956, action 2</p></div></li>
+<li><span class="s warn">Warning</span><div><p>The certificate chain for ML-DSA clients does not verify: self-signed certificate</p><p><strong>What to do:</strong> Clients that check certificates will refuse to connect. Renew or reissue the certificate that fails.</p></div></li>
+<li><span class="s info">Info</span><div><p>Clients without post-quantum support can still connect using classical key exchange</p><p><strong>What to do:</strong> Keep this for public services. On internal services you control, remove classical groups.</p><p class="soft small">Source: NCSC, Using TLS to protect data; NSA PP-26-4956, action 5</p></div></li>
+<li><span class="s info">Info</span><div><p>Accepted, but not NIST-approved on their own: x25519 x448 ChaCha20-Poly1305</p><p><strong>What to do:</strong> Only matters if you must follow NIST rules, such as US federal systems. X25519 inside a hybrid with ML-KEM is fine.</p><p class="soft small">Source: NIST SP 800-52r2; SP 800-131A r3 draft</p></div></li>
+<li><span class="s pass">Pass</span><div><p>TLSv1.3 is enabled</p></div></li>
+<li><span class="s pass">Pass</span><div><p>No P-256 CA key in the chain (Chrome&#39;s 15 March 2027 change)</p></div></li>
+<li><span class="s pass">Pass</span><div><p>A post-quantum certificate chain is available (ML-DSA-65)</p></div></li>
+<li><span class="s pass">Pass</span><div><p>Malformed X25519MLKEM768 key shares are rejected (3 of 3 cases could be tested)</p></div></li>
+<li><span class="s pass">Pass</span><div><p>Every NIST IR 8547 deadline is met (NIST post-quantum key exchange (FIPS 203); NIST post-quantum signatures (FIPS 204/205))</p></div></li>
+</ul>
+<h4>Key exchange groups accepted</h4>
+<ul class="algs">
+<li><code>X25519MLKEM768</code> <span class="soft small">Hybrid post-quantum</span></li>
+<li><code>x25519</code> <span class="soft small">Classical</span></li>
+<li><code>secp256r1</code> <span class="soft small">Classical</span></li>
+<li><code>secp384r1</code> <span class="soft small">Classical</span></li>
+<li><code>secp521r1</code> <span class="soft small">Classical</span></li>
+<li><code>x448</code> <span class="soft small">Classical</span></li>
+<li><code>ffdhe2048</code> <span class="soft small">Classical</span></li>
+<li><code>ffdhe3072</code> <span class="soft small">Classical</span></li>
+</ul>
+<h4>Malformed hybrid key shares</h4>
+<table><caption>A correct server refuses each of these.</caption><thead><tr><th scope="col">Key share</th><th scope="col">Reply</th><th scope="col">TLS alert</th></tr></thead>
+<tbody>
+<tr><th scope="row">Invalid ML-KEM key</th><td data-label="Reply">Refused</td><td data-label="TLS alert">illegal_parameter</td></tr>
+<tr><th scope="row">One byte short</th><td data-label="Reply">Refused</td><td data-label="TLS alert">illegal_parameter</td></tr>
+<tr><th scope="row">All-zero X25519 key</th><td data-label="Reply">Refused</td><td data-label="TLS alert">illegal_parameter</td></tr>
+</tbody></table>
+<h4>Certificate chain for ML-DSA clients</h4>
+<p>Does not verify: self-signed certificate. The scanning computer does not trust it, so it is shown as the server sent it.</p>
+<table><thead><tr><th scope="col">Certificate</th><th scope="col">Key</th><th scope="col">Signed with</th></tr></thead>
+<tbody>
+<tr><th scope="row">mldsa</th><td data-label="Key">ML-DSA-65</td><td data-label="Signed with">ML-DSA-65</td></tr>
+</tbody></table>
+<h4>Meets published guidance</h4>
+<table><thead><tr><th scope="col">Guidance</th><th scope="col">Met</th><th scope="col">What is missing</th></tr></thead>
+<tbody>
+<tr><th scope="row">NCSC post-quantum TLS key exchange</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">EU, BSI and ANSSI hybrid key exchange</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">Australia&#39;s ISM after 2030</th><td data-label="Met">No</td><td data-label="What is missing">an ML-KEM-1024 group, ML-DSA-87 certificate chain</td></tr>
+<tr><th scope="row">NIST post-quantum key exchange (FIPS 203)</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">NIST post-quantum signatures (FIPS 204/205)</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">Chrome from 15 March 2027 (no P-256 CA)</th><td data-label="Met">Yes</td><td data-label="What is missing">Nothing</td></tr>
+<tr><th scope="row">NSA CNSA 1.0 (interim, classical)</th><td data-label="Met">No</td><td data-label="What is missing">CNSA 1.0 algorithms on TLSv1.3</td></tr>
+<tr><th scope="row">NSA CNSA 2.0 (National Security Systems)</th><td data-label="Met">No</td><td data-label="What is missing">pure ML-KEM-1024 key exchange, ML-DSA-87 certificate chain</td></tr>
+</tbody></table>
+<h4>Deadlines of NIST IR 8547</h4>
+<table><thead><tr><th scope="col">Requirement</th><th scope="col">Due</th><th scope="col">Status</th></tr></thead>
+<tbody>
+<tr><th scope="row">NIST post-quantum key exchange (FIPS 203)</th><td data-label="Due">by the end of 2035</td><td data-label="Status">Met</td></tr>
+<tr><th scope="row">NIST post-quantum signatures (FIPS 204/205)</th><td data-label="Due">by the end of 2035</td><td data-label="Status">Met</td></tr>
+</tbody></table>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+<section class="host" id="host-12"><details><summary><h3><bdi>mail.example.com</bdi>:993</h3> <span class="soft">TLS</span> <span class="v none">Not assessed</span></summary>
+<div class="body">
+<p>Scanned without a verdict on post-quantum readiness.</p>
+<dl class="facts">
+<dt>Scanned</dt><dd><time datetime="2026-12-15T13:18:07Z">15 December 2026, 13:18 UTC</time></dd>
+<dt>Protocols accepted</dt><dd>TLSv1.2, TLSv1.3</dd>
+</dl>
+<p><span class="s fail">Vulnerable to Heartbleed</span> over TLSv1.2</p>
+<h4>Cipher suites</h4>
+<table><thead><tr><th scope="col">Cipher suite</th><th scope="col">Protocol</th><th scope="col">Strength</th></tr></thead>
+<tbody>
+<tr><th scope="row"><code>TLS_AES_128_GCM_SHA256</code></th><td data-label="Protocol">TLSv1.3 (preferred)</td><td data-label="Strength">strong, 128 bits</td></tr>
+<tr><th scope="row"><code>TLS_AES_256_GCM_SHA384</code></th><td data-label="Protocol">TLSv1.3</td><td data-label="Strength">strong, 256 bits</td></tr>
+<tr><th scope="row"><code>TLS_CHACHA20_POLY1305_SHA256</code></th><td data-label="Protocol">TLSv1.3</td><td data-label="Strength">strong, 256 bits</td></tr>
+<tr><th scope="row"><code>ECDHE-RSA-AES256-GCM-SHA384</code></th><td data-label="Protocol">TLSv1.2 (preferred)</td><td data-label="Strength">strong, 256 bits</td></tr>
+</tbody></table>
+<h4>Key exchange groups</h4>
+<ul class="algs">
+<li><code>secp256r1 (NIST P-256)</code> <span class="soft small">TLSv1.3</span></li>
+<li><code>secp384r1 (NIST P-384)</code> <span class="soft small">TLSv1.3</span></li>
+<li><code>secp521r1 (NIST P-521)</code> <span class="soft small">TLSv1.3</span></li>
+</ul>
+<h4>Certificates</h4>
+<table><thead><tr><th scope="col">Certificate</th><th scope="col">Issued by</th><th scope="col">Key</th><th scope="col">Valid until</th></tr></thead>
+<tbody>
+<tr><th scope="row">CN=rsa</th><td data-label="Issued by">CN=rsa</td><td data-label="Key">RSA 2048</td><td data-label="Valid until"><time datetime="2026-11-30T00:00:00Z">30 November 2026, 00:00 UTC</time> <span class="s fail">Expired</span></td></tr>
+</tbody></table>
+<p class="back small"><a href="#hosts">Back to all hosts</a></p>
+</div></details></section>
+</main>
+<footer><p>This report shows what the servers answered when they were scanned. It can't show what they do for other clients, or whether their software is validated.</p></footer>
+</body>
+</html>
