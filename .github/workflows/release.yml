@@ -136,7 +136,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, runner: macos-26-intel }
+          - { arch: x64, runner: macos-15-intel }
           - { arch: arm64, runner: macos-26 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -190,7 +190,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
-    runs-on: macos-26-intel # Signs both, and is free sooner than Apple silicon.
+    runs-on: macos-15-intel # Signs both, and is free sooner than Apple silicon.
     timeout-minutes: 60
     environment: ${{ vars.MACOS_SIGNING == 'true' && (github.ref_type == 'tag' || github.ref == 'refs/heads/master') && 'macos-signing' || '' }}
     env:
@@ -242,7 +242,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, runner: macos-26-intel }
+          - { arch: x64, runner: macos-15-intel }
           - { arch: arm64, runner: macos-26 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20

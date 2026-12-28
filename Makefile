@@ -250,7 +250,7 @@ GO_EXE = sslscan-go$(shell go env GOEXE)
 .PHONY: go go-clean
 go: export CGO_ENABLED = 0
 go:
-	go build -tags goport -trimpath -o $(GO_EXE) ./cmd/sslscan
+	go build -buildvcs=false -tags goport -trimpath -o $(GO_EXE) ./cmd/sslscan
 
 go-clean:
 	$(RM) $(GO_EXE)

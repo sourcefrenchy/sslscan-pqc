@@ -359,6 +359,11 @@ wait for the lead's approval.
   codes to the file (use `--no-colour`); if it is off and can't be set, colours are off for the console's STDERR
   too.  `internal/term/console_windows.go` keeps this until the lead decides on per-stream colours (`CONOUT$` and a
   check of each stream), which would be an accepted difference.
+- **Arguments echoed as given:** as in C, the errors for an unknown option, a `--policy` file, a `--fail-on` word
+  and the program name print the user's bytes to STDERR unchanged, control characters included.  That stays (the
+  user controls the terminal they type into).  Text from the network or from files (certificate subjects, SSH
+  banners, from M1 on) is hostile and must go through a shared helper that shows bytes below 0x20 and 0x7f as
+  `\xNN`; that helper is to be added before M1.
 
 ## How the table is made
 
@@ -369,10 +374,12 @@ it used (by file name only for paths in a home or temporary directory); on a Mac
 On a Mac, the cases that need nginx or HAProxy (not installed from MacPorts) are skipped for both binaries, and
 SLH-DSA in TLS needs OpenSSL 4.1 for the test servers everywhere.
 
-With OpenSSL 3.5.10 as the test servers' `openssl` (as in the parity job), 14 cases of `test_pqc_scan.sh` that
-check CNSA 1.0 and 2.0 fail for the C release build too (`certificate key usage as in the CNSA profile` is not met);
-with OpenSSL 3.6.5 they pass with the same scanner binary, so the cause is in what the older test tool makes or
-serves (not yet found).  Until the tests or the job change, the parity job's table shows those cases failing for C.
+The test servers' `openssl` needs a usable `openssl.cnf`: without one, `openssl req -x509` adds no
+`basicConstraints CA:TRUE` (nor an authority key identifier) to the roots that `test_pqc_scan.sh` makes, and the
+CNSA 1.0 and 2.0 cases fail for both binaries (`certificate key usage as in the CNSA profile` is not met).  The
+in-tree tool, `openssl/apps/openssl`, looks for its file in `/etc/ssl`, which on a Mac has no `v3_ca` section; run
+it with `OPENSSL_CONF=$PWD/openssl/apps/openssl.cnf`.  The parity job installs its tool with `install_ssldirs`,
+which puts a real `openssl.cnf` in its `OPENSSLDIR`.  The table records `OPENSSL_CONF` and the tool's `OPENSSLDIR`.
 
 ## Dependencies outside the allowed list
 

@@ -18,10 +18,12 @@ smoke_release = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(smoke_release)
 
 
-def toolchain():
+def toolchain(text=None):
     """The Go release of go.mod's toolchain line (or its go line), as a tuple of numbers."""
-    text = (smoke_release.ROOT / "go.mod").read_text()
+    if text is None:
+        text = (smoke_release.ROOT / "go.mod").read_text()
     m = re.search(r"^toolchain go(\d+(?:\.\d+)*)", text, re.M) or re.search(r"^go (\d+(?:\.\d+)*)", text, re.M)
+    smoke_release.check(m is not None, "go.mod names a Go release", "no toolchain or go line in go.mod")
     return tuple(int(n) for n in m.group(1).split("."))
 
 

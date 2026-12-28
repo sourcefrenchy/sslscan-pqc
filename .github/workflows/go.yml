@@ -53,7 +53,8 @@ jobs:
         # -buildvcs=false: the binaries must not depend on the checkout's state (vcs.modified), which may differ
         # between runners; the release names its version with -ldflags -X main.version.
         run: |
-          git status --porcelain
+          # A file that .gitattributes does not normalize (CRLF on Windows) would make the builds differ.
+          test -z "$(git status --porcelain)" || { git status --porcelain; echo 'checkout not clean'; exit 1; }
           test "$(go env CGO_ENABLED)" = 0
           for target in windows/amd64 windows/arm64 darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
             echo "$target"
@@ -80,8 +81,11 @@ jobs:
         run: |
           where make || exit /b 1
           make --version || exit /b 1
+          rem The job sets CGO_ENABLED=0; turn it on, as for a user with gcc, so that the Makefile's export is tested.
+          set CGO_ENABLED=1
           make SHELL=cmd.exe go || exit /b 1
           sslscan-go.exe --version || exit /b 1
+          go version -m sslscan-go.exe | findstr /c:"CGO_ENABLED=0" || exit /b 1
       - name: the Go port needs no cgo, on any system
         if: runner.os == 'Linux'
         run: |
@@ -121,8 +125,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # One runner for each of the six binaries.
-        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
+        # One runner for each of the six binaries.  macos-15-intel is GitHub's last x86_64 macOS image.  The arm
+        # Linux and Windows runners are free only for public repositories; elsewhere those legs wait for a runner.
+        os: [ubuntu-26.04, ubuntu-26.04-arm, macos-26, macos-15-intel, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -138,11 +143,11 @@ jobs:
           path: ${{ runner.temp }}/dists
       - name: run the binaries built on Linux
         run: |
-          case "${{ runner.os }}-${{ runner.arch }}" in
+          case "$RUNNER_OS-$RUNNER_ARCH" in
             Linux-X64) n=linux-amd64 ext= ;; Linux-ARM64) n=linux-arm64 ext= ;;
             macOS-ARM64) n=darwin-arm64 ext= ;; macOS-X64) n=darwin-amd64 ext= ;;
             Windows-X64) n=windows-amd64 ext=.exe ;; Windows-ARM64) n=windows-arm64 ext=.exe ;;
-            *) echo "no binary for ${{ runner.os }}-${{ runner.arch }}"; exit 1 ;;
+            *) echo "no binary for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
           esac
           dist=$RUNNER_TEMP/dists/dist-Linux
           chmod +x "$dist"/*

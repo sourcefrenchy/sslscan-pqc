@@ -32,6 +32,11 @@ func EnableColours() bool {
 			return false
 		}
 	}
+	return enable(console, mode)
+}
+
+// enable turns on escape sequences in the console whose handle and mode it gets, unless they are on already.
+func enable(console syscall.Handle, mode uint32) bool {
 	// Some terminals already have colours on, and don't like being set.
 	if mode&enableVirtualTerminalProcessing == 0 {
 		if ok, _, _ := setConsoleMode.Call(uintptr(console), uintptr(mode|enableVirtualTerminalProcessing)); ok == 0 {

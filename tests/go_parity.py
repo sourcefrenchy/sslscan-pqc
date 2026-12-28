@@ -203,7 +203,8 @@ def execute(command, env, timeout, logs):
     text = out.decode("utf-8", errors="replace")
     if logs:
         with open(logs, "a", encoding="utf-8") as f:
-            f.write(f"$ {' '.join(map(str, command))}\n{text}\n[exit status {status}]\n\n")
+            # Scrubbed as the table is: the log may be shared too, and must not name the person who made it.
+            f.write(scrub(f"$ {' '.join(map(str, command))}\n{text}\n[exit status {status}]\n\n"))
     return text, status
 
 
@@ -464,21 +465,28 @@ def table(files, runs, binaries, notes):
 # Paths shown in full in the table; any other path is shown by its file name only, since it may name the person or
 # the session that made the table (a home directory, a temporary directory).
 SYSTEM_PREFIXES = ("/usr/", "/bin/", "/sbin/", "/opt/", "/System/")
-PRIVATE = re.compile(r"(/private)?/tmp/\S*|(/private)?/var/folders/\S*|/Users/[^/\s`]+|/home/[^/\s`]+")
+PRIVATE = re.compile(r"(/private)?/tmp/\S*|(/private)?/var/folders/\S*|/Users/[^/\s`]+|/home/[^/\s`]+"
+                     r"|(?i:[a-z]:[\\/](?:Users|Documents and Settings)[\\/][^\\/\s`]+)")
 
 
 def shown_path(path):
     path = str(path)
-    if path.startswith(SYSTEM_PREFIXES) or os.sep not in path:
+    if path.startswith(SYSTEM_PREFIXES) or not ("/" in path or "\\" in path):
         return path
-    return "…/" + os.path.basename(path)
+    return "…/" + re.split(r"[\\/]", path)[-1]
 
 
 def scrub(text):
     """The table with what is left of local paths (in a case's name, say) replaced: a home by ~, a temporary
     directory by <tmp>."""
-    text = text.replace(str(ROOT), ".")
-    return PRIVATE.sub(lambda m: "~" if m.group(0).startswith(("/Users/", "/home/")) else "<tmp>", text)
+    # The checkout, then the temporary directory (on Windows it is in the home directory), then the home directory, as
+    # they are on this system and in both slash forms; then what is left of the usual places on any system.
+    for path, shown in ((ROOT, "."), (tempfile.gettempdir(), "<tmp>"), (Path.home(), "~")):
+        path = str(path)
+        if len(path) > 3:  # Never a root directory, such as / or C:\.
+            for form in (path, path.replace("\\", "/"), path.replace("/", "\\")):
+                text = text.replace(form, shown)
+    return PRIVATE.sub(lambda m: "<tmp>" if m.group(0).startswith(("/tmp", "/var", "/private")) else "~", text)
 
 
 def environment():
@@ -495,6 +503,9 @@ def environment():
     return [("System", f"{platform.system()} {platform.release()} {platform.machine()}"),
             ("bash", f"{first_line(bash, '-c', echo_version)} (`{shown_path(bash)}`)"),
             ("OpenSSL for the test servers", f"{first_line(openssl, 'version')} (`{shown_path(openssl)}`)"),
+            # Without a usable openssl.cnf, openssl req makes roots that are not CAs, and CNSA cases fail for C too.
+            ("Its configuration", f"{first_line(openssl, 'version', '-d')}, OPENSSL_CONF "
+                                  + (f"`{shown_path(os.environ['OPENSSL_CONF'])}`" if os.environ.get("OPENSSL_CONF") else "not set")),
             ("Python", f"{platform.python_version()}, cryptography {first_line(sys.executable, '-c', probe)} (`{shown_path(sys.executable)}`)"),
             ("Servers", ", ".join(f"{name} `{shown_path(tool(name, missing='not found'))}`" for name in SERVERS))]
 

@@ -3,7 +3,9 @@
 
   python3 tests/test_go_parity.py -v
 """
+import contextlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import shutil
@@ -128,10 +130,57 @@ class LocalPaths(unittest.TestCase):
             self.assertNotIn(private, text)
         self.assertIn("./tests", text)
 
+    def test_windows_paths(self):
+        text = go_parity.scrub(r"a C:\Users\someone\AppData\Local\Temp\go-parity-1 b d:/users/someone/src "
+                               r"c C:\Documents and Settings\someone\x")
+        self.assertNotIn("someone", text)
+        self.assertEqual(go_parity.shown_path(r"C:\Users\someone\venv\Scripts\python.exe"), "…/python.exe")
+        self.assertEqual(go_parity.shown_path("C:/Users/someone/venv/Scripts/python.exe"), "…/python.exe")
+
+    def test_this_systems_places(self):
+        home, tmp = str(Path.home()), tempfile.gettempdir()
+        text = go_parity.scrub(f"a {home}/x b {tmp}/y c {home.replace(chr(92), '/')}/z")
+        self.assertNotIn(home, text)
+        self.assertNotIn(tmp, text)
+
+    def test_logs_are_scrubbed(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "parity.log"
+            go_parity.execute([sys.executable, "-c", f"print({str(Path.home())!r}, {d!r})"], dict(os.environ), 60, log)
+            text = log.read_text(encoding="utf-8")
+        self.assertNotIn(str(Path.home()), text)
+        self.assertNotIn(d, text)
+        if not sys.executable.startswith(go_parity.SYSTEM_PREFIXES):
+            self.assertNotIn(sys.executable, text)
+
+    def test_openssl_configuration_recorded(self):
+        self.assertIn("Its configuration", dict(go_parity.environment()))
+
     def test_committed_table(self):
         table = (go_parity.ROOT / "docs" / "go-parity.md").read_text(encoding="utf-8")
         for private in ("claude", "/private/", "/tmp/", "/Users/", "/home/", "/var/folders/"):
             self.assertFalse(private in (table.lower() if private == "claude" else table), f"{private} in the table")
+
+
+class SmokeReleaseGo(unittest.TestCase):
+    """tests/smoke_release_go.py, which go_parity.py runs for the Go binary."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("smoke_release_go", HERE / "smoke_release_go.py")
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def test_toolchain(self):
+        self.assertEqual(self.module.toolchain("module x\n\ngo 1.27\n\ntoolchain go1.27.5\n"), (1, 27, 5))
+        self.assertEqual(self.module.toolchain("module x\n\ngo 1.27\n"), (1, 27))
+        self.assertGreaterEqual(self.module.toolchain(), (1, 27))
+
+    def test_no_release_in_go_mod(self):
+        # A failed check, not an AttributeError traceback.
+        with self.assertRaises(SystemExit) as raised, contextlib.redirect_stdout(io.StringIO()) as out:
+            self.module.toolchain("module x\n")
+        self.assertIn("FAILED  go.mod names a Go release", out.getvalue())
+        self.assertIn("no toolchain or go line", str(raised.exception.code))
 
 
 if __name__ == "__main__":
