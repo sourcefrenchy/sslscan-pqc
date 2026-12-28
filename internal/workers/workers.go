@@ -243,16 +243,18 @@ func isSameOutput() bool {
 	if err != nil {
 		return false
 	}
-	return sameFile(runtime.GOOS, a, b)
+	consoles := runtime.GOOS == "windows" && isConsole(os.Stdout) && isConsole(os.Stderr)
+	return sameFile(runtime.GOOS, a, b, consoles)
 }
 
 // sameFile reports whether a and b are the same file, as C compares st_dev and st_ino. On Windows only a regular file
 // has a volume and file index: os.SameFile is true for any two pipes or character devices there, so a pipe is never
-// the same as anything else, and two character devices are taken as the same console (as a shared tty in C).
-func sameFile(goos string, a, b os.FileInfo) bool {
+// the same as anything else, and two character devices are the same only when both are the console (as a shared tty
+// in C), which consoles reports: NUL is a character device too, and is not the console.
+func sameFile(goos string, a, b os.FileInfo, consoles bool) bool {
 	if goos == "windows" && (!a.Mode().IsRegular() || !b.Mode().IsRegular()) {
 		const char = os.ModeDevice | os.ModeCharDevice
-		return a.Mode()&char == char && b.Mode()&char == char
+		return a.Mode()&char == char && b.Mode()&char == char && consoles
 	}
 	return os.SameFile(a, b)
 }

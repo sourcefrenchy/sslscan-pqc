@@ -450,7 +450,8 @@ type fakeInfo struct {
 
 func (f fakeInfo) Mode() os.FileMode { return f.mode }
 
-// What Windows reports for pipes and the console, without a volume or file index.
+// What Windows reports for pipes, the console and NUL, without a volume or file index. NUL is a character device as
+// the console is, but has no console mode, so with NUL on one side the two are not the same.
 func TestSameFileWindows(t *testing.T) {
 	pipe := fakeInfo{mode: os.ModeNamedPipe}
 	console := fakeInfo{mode: os.ModeDevice | os.ModeCharDevice}
@@ -459,17 +460,19 @@ func TestSameFileWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		name string
-		a, b os.FileInfo
-		want bool
+		name     string
+		a, b     os.FileInfo
+		consoles bool
+		want     bool
 	}{
-		{"two pipes", pipe, pipe, false},
-		{"pipe and console", pipe, console, false},
-		{"console", console, console, true},
-		{"file and pipe", file, pipe, false},
-		{"file and console", console, file, false},
+		{"two pipes", pipe, pipe, false, false},
+		{"pipe and console", pipe, console, true, false},
+		{"console", console, console, true, true},
+		{"NUL and console", console, console, false, false},
+		{"file and pipe", file, pipe, false, false},
+		{"file and console", console, file, true, false},
 	} {
-		if got := sameFile("windows", c.a, c.b); got != c.want {
+		if got := sameFile("windows", c.a, c.b, c.consoles); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
 		}
 	}
